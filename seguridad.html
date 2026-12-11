@@ -3,7 +3,7 @@
 <head>
 <script src="auth.js"></script>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#0B2A4A">
 <title>Seguridad pública · P-228 · Osinergmin</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
@@ -41,7 +41,7 @@
       <div class="seg est" id="segProc" style="margin-top:8px"><button type="button" data-p="N">Nuevas<small>deficiencias encontradas</small></button><button type="button" data-p="R">Regular P‑228<small>muestra de la concesionaria</small></button></div>
       <div id="muPanel" hidden>
         <div class="row">
-          <div><label>Región</label><select id="muReg"><option value="LORETO">Loreto</option><option value="AMAZONAS">Amazonas</option><option value="SAN MARTIN">San Martín</option><option value="CAJAMARCA">Cajamarca</option></select></div>
+          <div><label>Región</label><select id="muReg"><option value="TODAS">Todas las regiones</option><option value="LORETO">Loreto</option><option value="AMAZONAS">Amazonas</option><option value="SAN MARTIN">San Martín</option><option value="CAJAMARCA">Cajamarca</option></select></div>
           <div><label>Alimentador (muestra)</label><select id="muAlim"></select></div>
         </div>
         <div class="btns h" style="margin-top:8px"><button type="button" class="btn sec sm" id="bMuLoad">⬆ Subir muestra (Excel)</button><button type="button" class="btn sec sm" id="bMuMap">🗺 Ver muestra en el mapa</button></div>
@@ -50,6 +50,7 @@
         <label>Código de deficiencia (de la muestra)</label>
         <input id="fMuCod" list="dlMu" autocomplete="off" autocapitalize="characters" placeholder="Escriba o elija el código">
         <div id="muBox"></div>
+        <div id="muNear"></div>
       </div>
       <div class="row">
         <div data-mf="defCod"><label>Código de deficiencia</label><input id="fDefCod" autocomplete="off" autocapitalize="characters" placeholder="CP7-2026-584"></div>
@@ -89,9 +90,9 @@
     <div class="foto">
       <div class="pv" id="pv">Sin foto</div>
       <div class="bt">
-        <button class="btn acc" id="bCam" type="button">📷 Abrir cámara</button>
-        <button class="btn sec" id="bGal" type="button">🖼 Galería / otra app</button>
-        <label class="tg"><input type="checkbox" id="optStamp"> Estampar fecha y coordenadas</label>
+        <button class="btn acc" id="bGal" type="button">🖼 Galería / PhotoTime / otra app</button>
+        <button class="btn sec" id="bCam" type="button">📷 Cámara rápida de la app</button>
+        <label class="tg"><input type="checkbox" id="optStamp"> <span id="lStamp">Estampar fecha y coordenadas</span></label>
         <div id="fotoInfo" class="hint"></div>
       </div>
     </div>
@@ -119,19 +120,29 @@
 
 <!-- MAPA OBSERVACIONES -->
 <section class="view" id="v-mapa" hidden>
+ <div class="mapfull">
+  <div id="mapObs"></div>
+  <div class="mapbar">
+   <span class="mchip prog" id="mpProg">Mapa Observaciones</span>
+   <label class="mchip" id="mpPendLbl" hidden><input type="checkbox" id="mpPend"> Solo pendientes</label>
+   <button type="button" class="mchip" id="mpNearBtn" hidden>📍 Cercanas</button>
+   <button type="button" class="mchip" id="mpOptBtn">☰ Filtros</button>
+  </div>
+  <div class="msheet" id="mpNear" hidden><div class="mshead"><b>Deficiencias cercanas</b><span class="mut" id="mpNearSub"></span><button type="button" class="mx" data-x="mpNear">✕</button></div><div id="mpNearList"></div></div>
+  <div class="msheet" id="mpOpts" hidden><div class="mshead"><b>Filtros, capas y consolidación</b><button type="button" class="mx" data-x="mpOpts">✕</button></div>
   <div class="card" style="padding:10px">
-    <h3 style="margin:0 0 8px">Mapa Observaciones</h3>
+    
     <div class="row"><select id="mpSrc"><option value="sup">Supervisión actual</option><option value="mias">Todas mis supervisiones</option><option value="todo">Mías + otros supervisores</option><option value="ext">Solo otros supervisores</option></select><select id="mpTipo"><option value="">Todos los tipos</option><option>CE</option><option>EBT</option><option>CBT</option><option>MT</option></select></div>
     <select id="mpSupv" style="margin-top:8px"><option value="">Todos los supervisores</option></select>
     <div id="mpInfo" class="hint"></div>
   </div>
-  <div class="mapwrap"><div id="mapObs"></div></div>
+  
   <div class="legend"><span><i style="background:#D32F2F"></i>CE</span><span><i style="background:#1E5AA8"></i>EBT</span><span><i style="background:#8E24AA"></i>CBT</span><span><i style="background:#EF6C00"></i>MT</span><span><i class="ext"></i>otro supervisor</span><span><i style="background:#1E88E5"></i>usted (GPS)</span></div>
   <label class="tg" style="margin:4px 2px 10px"><input type="checkbox" id="mpDrag"> Ajustar ubicación arrastrando mis puntos</label>
   <div class="card" id="mpMuCard" style="padding:10px" hidden>
     <label class="tg" style="margin:0"><input type="checkbox" id="mpMu" checked> Mostrar muestra MT (Regular P‑228)</label>
-    <select id="mpMuAlim" style="margin-top:8px"></select>
-    <div class="legend" style="margin-top:8px"><span><i style="background:#9e9e9e"></i>pendiente</span><span><i style="background:#EF6C00"></i>PS</span><span><i style="background:#2e7d32"></i>SD</span><span><i style="background:#7B1FA2"></i>SP</span><span><i style="background:#37474f"></i>NE (no existe)</span><span>● estructura / tramo</span><span>▲ SED</span><span>🧭 seguir mi ubicación</span></div>
+    <div class="row" style="margin-top:8px"><select id="mpMuReg"><option value="TODAS">Todas las regiones</option><option value="LORETO">Loreto</option><option value="AMAZONAS">Amazonas</option><option value="SAN MARTIN">San Martín</option><option value="CAJAMARCA">Cajamarca</option></select><select id="mpMuAlim"></select></div>
+    <div class="legend" style="margin-top:8px"><span><i style="background:#9e9e9e"></i>pendiente</span><span><i class="hl"></i>verificada (con aureola)</span><span><i style="background:#EF6C00"></i>PS</span><span><i style="background:#2e7d32"></i>SD</span><span><i style="background:#7B1FA2"></i>SP</span><span><i style="background:#37474f"></i>NE (no existe)</span><span>● estructura / tramo</span><span>▲ SED</span><span>🧭 seguir mi ubicación</span></div>
     <div id="mpMuInfo" class="hint"></div>
   </div>
   <div class="card">
@@ -145,6 +156,9 @@
     <div id="mpExtList" class="hint"></div>
     <div class="hint">Cada supervisor exporta sus puntos y los envía; en la PC se importan todos (varios a la vez) y se ven juntos aquí. El KML abre en Google Earth.</div>
   </div>
+
+  </div>
+ </div>
 </section>
 
 <!-- SUPERVISIONES / RESPALDO -->
@@ -173,6 +187,7 @@
 
 <!-- DATOS -->
 <section class="view" id="v-datos" hidden>
+  <div class="card"><h3>Diagnóstico de la app</h3><div id="diagBox"></div></div>
   <div class="card">
     <h3>Base de suministros (Anexo 4)</h3>
     <div id="a4status" class="mut"></div>
@@ -201,6 +216,7 @@
     <div class="row"><div><label style="margin-top:0">Anexo N.º</label><input id="xAnexo"></div><div><label style="margin-top:0">Título</label><input id="xTitulo"></div></div>
   </div>
   <div class="card"><h3>Supervisiones a incluir</h3><div class="hint" style="margin:0 0 6px">Marque varias para sacar un solo anexo con la información de sus compañeros (restaure antes sus respaldos).</div><div id="xSups"></div><div id="xDup"></div></div>
+  <div class="card"><h3>Fotos en el anexo</h3><label class="tg" style="margin:0"><input type="checkbox" id="xFitCover"> Recortar las fotos para llenar todo el recuadro</label><div class="hint">Desmarcado (recomendado): la foto sale completa, sin cortar la fecha ni las coordenadas de PhotoTime; si la foto es horizontal quedará espacio en blanco arriba y abajo.</div></div>
   <div class="card"><h3>Resumen</h3><div id="resumen"></div></div>
   <div class="btns">
     <button class="btn" id="xXlsx">📊 Excel – consolidado por observación</button>
@@ -238,6 +254,5 @@
 <script src="seguridad/plantilla-f2.js"></script>
 <script src="seguridad/alims.js"></script>
 <script src="seguridad/app.js"></script>
-<script>if('serviceWorker' in navigator && location.protocol==='https:'){navigator.serviceWorker.register('sw.js').catch(function(){});}</script>
-</body>
+<script>if('serviceWorker' in navigator && location.protocol==='https:'){var had=!!navigator.serviceWorker.controller;navigator.serviceWorker.addEventListener('controllerchange',function(){if(!had){had=true;return}if(document.getElementById('updbar'))return;var b=document.createElement('div');b.id='updbar';b.style.cssText='position:fixed;left:10px;right:10px;top:calc(10px + env(safe-area-inset-top));z-index:99999;background:#0B2A4A;color:#fff;border-radius:12px;padding:12px 14px;display:flex;gap:10px;align-items:center;font:600 14px system-ui;box-shadow:0 4px 16px rgba(0,0,0,.35)';b.innerHTML='<span style=flex:1>Hay una nueva versión de la app</span><button style="background:#fff;color:#0B2A4A;border:0;border-radius:8px;padding:8px 12px;font-weight:700">Actualizar</button>';b.querySelector('button').onclick=function(){try{if(typeof saveDraft==='function')saveDraft()}catch(e){}setTimeout(function(){location.reload()},400)};document.body.appendChild(b)});navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(function(r){r.update();document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')r.update()})}).catch(function(){});}</script>\n</body>
 </html>

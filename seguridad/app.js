@@ -174,21 +174,26 @@ async function procFoto(src){
  let fecha=exifDate(ex.dt),fsrc='EXIF de la foto';if(!fecha&&lastMod&&Date.now()-lastMod<86400000*60){fecha=new Date(lastMod);fsrc='fecha del archivo'}if(!fecha){fecha=new Date();fsrc='hora actual'}
  let lat=ex.lat,lon=ex.lon,gsrc='GPS de la foto';if(S.ptManual){lat=S.ptManual.lat;lon=S.ptManual.lon;gsrc=S.ptManual.src}else if(lat==null&&S.gps&&Date.now()-S.gps.t<180000){lat=S.gps.lat;lon=S.gps.lon;gsrc='GPS del teléfono'}
  const u=lat!=null?utm(lat,lon):null;
- if(S.cfg.stamp){const lines=[fmtFecha(fecha)];if(u)lines.push(u.txt);lines.push('Perú','Departamento de Loreto');
+ const stOn=stampOn(src);if(stOn){const lines=[fmtFecha(fecha)];if(u)lines.push(u.txt);lines.push('Perú','Departamento de '+(typeof curReg==='function'&&curReg()!=='TODAS'?regT(curReg()):'Loreto'));
   const fs=Math.max(14,Math.round(Math.min(cw,ch)*0.042));g.font=`${fs}px Arial, Helvetica, sans-serif`;g.textAlign='right';g.textBaseline='top';
   const x=cw-Math.round(fs*.6);let y=Math.round(fs*.5);g.lineJoin='round';
   for(const l of lines){g.lineWidth=Math.max(2,fs/7);g.strokeStyle='rgba(0,0,0,.75)';g.strokeText(l,x,y);g.fillStyle='#fff';g.fillText(l,x,y);y+=Math.round(fs*1.2)}}
- const out=await new Promise(r=>cv.toBlob(r,'image/jpeg',.85));if(!out)throw new Error('No hay memoria suficiente para procesar la foto. Cierre otras apps e intente de nuevo.');
- return{blob:out,fw:cw,fh:ch,fecha:fecha.getTime(),fsrc,lat,lon,utm:u?u.txt:'',gsrc:u?gsrc:'sin coordenadas',stamped:!!S.cfg.stamp}}
+ const out=await new Promise(r=>cv.toBlob(r,'image/jpeg',.85));cv.width=cv.height=0;if(!out)throw new Error('No hay memoria suficiente para procesar la foto. Cierre otras apps e intente de nuevo.');
+ return{blob:out,fw:cw,fh:ch,fecha:fecha.getTime(),fsrc,lat,lon,utm:u?u.txt:'',gsrc:u?gsrc:'sin coordenadas',stamped:stOn}}
 function showFoto(){setTimeout(renderGeo,0);const pv=$('#pv');if(pv._u){URL.revokeObjectURL(pv._u);pv._u=null}
  if(S.foto){pv._u=URL.createObjectURL(S.foto.blob);pv.innerHTML=`<img src="${pv._u}">`;$('#fotoInfo').innerHTML=`🕒 ${esc(fmtFecha(new Date(S.foto.fecha)))} <span class="mut">(${esc(S.foto.fsrc)})</span><br>📍 ${S.foto.utm?esc(S.foto.utm)+' <span class="mut">('+esc(S.foto.gsrc)+')</span>':'<span class="bad">sin coordenadas</span>'}`}
  else{pv.textContent='Sin foto';$('#fotoInfo').textContent=''}}
 async function onFile(e){const f=e.target.files&&e.target.files[0];e.target.value='';if(!f)return;
  $('#pv').textContent='Procesando…';
- try{const buf=await f.arrayBuffer();S.fotoSrc={buf,type:f.type,lastMod:f.lastModified,name:f.name};S.foto=await procFoto(S.fotoSrc);showFoto();await saveDraft()}
+ try{const buf=await f.arrayBuffer(),gal=e.target.id!=='inCam';S.fotoSrc={buf,type:f.type,lastMod:f.lastModified,name:f.name,gal};S.foto=await procFoto(S.fotoSrc);syncStampBox();showFoto();await saveDraft();
+  if(!gal&&!IS_IOS){/* foto de la cámara de la app: copia inmediata en Descargas para no perderla */try{dlDirect(new Blob([buf],{type:f.type||'image/jpeg'}),`P228_original_${stampName(Date.now())}.jpg`);S.foto.copied=true}catch(_){}}}
  catch(err){S.foto=null;showFoto();dlgMsg('No se pudo usar la foto',err.message||String(err))}}
 $('#bCam').onclick=()=>$('#inCam').click();$('#bGal').onclick=()=>$('#inGal').click();$('#inCam').onchange=onFile;$('#inGal').onchange=onFile;
-$('#optStamp').onchange=async()=>{S.cfg.stamp=$('#optStamp').checked;saveCfg();renderGPS();if(S.cfg.stamp)startGPS();if(S.fotoSrc){try{S.foto=await procFoto(S.fotoSrc);showFoto()}catch(e){}}};
+const IS_IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+/* Estampado: por separado para la cámara de la app y para fotos de galería / otra app (PhotoTime ya trae su sello) */
+function stampOn(src){return src&&src.gal?!!S.cfg.stampGal:S.cfg.stamp!==false}
+function syncStampBox(){const gal=!S.fotoSrc||S.fotoSrc.gal;$('#optStamp').checked=stampOn(S.fotoSrc||{gal:true});$('#lStamp').textContent=gal?'Estampar fecha y coordenadas (fotos de galería / otra app)':'Estampar fecha y coordenadas (cámara de la app)'}
+$('#optStamp').onchange=async()=>{if(S.fotoSrc&&!S.fotoSrc.gal)S.cfg.stamp=$('#optStamp').checked;else S.cfg.stampGal=$('#optStamp').checked;saveCfg();renderGPS();if(S.cfg.stamp)startGPS();if(S.fotoSrc){try{S.foto=await procFoto(S.fotoSrc);showFoto()}catch(e){}}};
 
 /* Borrador: si el navegador se cierra al abrir la cámara, no se pierde lo escrito */
 async function saveDraft(){if(S.editId)return;const d=collect();d.foto=S.foto;d.ts=Date.now();try{await DB.set('draft',d)}catch(e){}}
@@ -262,24 +267,25 @@ async function save(same){
  const muP=d.mReg?S.muPt:null;if(!curPt()&&!muP){const a=await ask3('Punto sin coordenadas','Esta deficiencia no tiene georreferencia (no hay GPS en la foto ni del teléfono).','Guardar sin coordenadas','Reintentar GPS','Cancelar');if(a===2){fixGPS();return}if(a!==1)return}
  delete d.tipV;if(d.tipo==='CE'&&S.a4){const f=S.a4.find(d.cod);d.dirBase=f?f.dir:'';d.ubigeo=f?f.ubi:'';if(f&&!d.med)d.med=f.med}else{d.dirBase='';d.ubigeo=''}d.sedSrc=$('#fSed').dataset.src||'';const otraSup=S.editId&&(S.all.find(x=>x.id===S.editId)||{}).supId!==S.cfg.supId;if(!otraSup){if(mt){sup().alim=d.sed;addAlim(d.sed)}else{ensureSed(d.sed,d.distrito);sup().sed=d.sed}}if(mt&&!d.mReg)mtBump(d.defCod);
  let r;if(S.editId){r=S.all.find(x=>x.id===S.editId);d.supId=r.supId;Object.assign(r,d)}else r=Object.assign({ts:Date.now()},d);
- if(S.foto){Object.assign(r,{foto:S.foto.blob,fw:S.foto.fw,fh:S.foto.fh,fecha:S.foto.fecha})}
+ if(S.foto){if(r.foto!==S.foto.blob||!r.thumb)r.thumb=await makeThumb(S.foto.blob);Object.assign(r,{foto:S.foto.blob,fw:S.foto.fw,fh:S.foto.fh,fecha:S.foto.fecha})}
  const pt=curPt()||muP;if(pt){const u=utm(pt.lat,pt.lon);Object.assign(r,{lat:pt.lat,lon:pt.lon,utm:u.txt,gsrc:pt.src})}
  try{const id=await DB.put(r);if(!S.editId){r.id=id;S.all.push(r)}}catch(e){dlgMsg('¡No se pudo guardar!','Error del almacenamiento: '+(e.message||e)+'. Haga un respaldo de inmediato.');return}
- if(S.foto&&S.cfg.copy&&S.foto.isNew!==false){dlDirect(S.foto.blob,`P228_${safe(sup().nombre)}_${safe(d.sed)}_${safe(d.cod)}_${d.tip}_${stampName(S.foto.fecha)}.jpg`)}
+ if(S.foto&&S.cfg.copy&&S.foto.isNew!==false&&!S.foto.copied){dlDirect(S.foto.blob,`P228_${safe(sup().nombre)}_${safe(d.sed)}_${safe(d.cod)}_${d.tip}_${stampName(S.foto.fecha)}.jpg`)}
  const wasEdit=!!S.editId;S.editId=null;await saveSups();await clearDraft();refreshLists();
  toast(wasEdit?'Cambios guardados':`Guardada ✔ · ${recs().length} registros`);
  resetForm(same?{keepCod:true}:{});if(wasEdit)go('lista')}
-function resetForm(o={}){const sp=sup();S.foto=null;S.fotoSrc=null;S.ptManual=null;$('#fUbic').dataset.auto='1';showFoto();$('#editBanner').hidden=true;$('#editBtns').hidden=true;$('#bSaveSame').hidden=false;
+function resetForm(o={}){const sp=sup();setTimeout(()=>{try{syncStampBox()}catch(e){}},0);if(S.preEdit&&!S.editId&&sp){sp.tipo=S.preEdit.tipo;sp.mtProc=S.preEdit.proc;S.preEdit=null;S.tipOtros=false;setTipo(sp.tipo||'CE')}S.foto=null;S.fotoSrc=null;S.ptManual=null;$('#fUbic').dataset.auto='1';showFoto();$('#editBanner').hidden=true;$('#editBtns').hidden=true;$('#bSaveSame').hidden=false;
  if(!o.keepCod){$('#fCod').value='';$('#fMed').value='';$('#fMed').dataset.auto='1';$('#fUbic').value='';$('#a4box').innerHTML=''}
  $('#fRef').value='-';$('#fDS').value='';$('#fDesc').value=$('#fDesc').value.replace(/;\s*DS\s*=.*$/i,'').trim();
  if(o.keepCod){$('#fTip').value='';onTip(false);$('#fDesc').value=''}
  const mtR=curTipo()==='MT';if(!o.keepCod){$('#fSed').value=(mtR?sp?.alim:sp?.sed)||'';$('#fSed').dataset.auto='1';$('#fSed').dataset.src=!mtR&&sp?.sed?'SED de la supervisión':'';renderSedHint()}const so=!mtR&&sedObj($('#fSed').value);if(so)$('#fDist').value=so.distrito||'';
  mtReset(false);
  setTipo(curTipo());if(o.keepCod)lookupA4(true)}
-$('#bSave').onclick=()=>save(false);$('#bSaveSame').onclick=()=>save(true);
+async function saveOnce(same){if(S.saving)return;S.saving=true;$('#bSave').disabled=$('#bSaveSame').disabled=true;try{await save(same)}catch(e){logErr('guardar',e);dlgMsg('No se pudo guardar',(e&&e.message)||String(e))}finally{S.saving=false;$('#bSave').disabled=$('#bSaveSame').disabled=false}}
+$('#bSave').onclick=()=>saveOnce(false);$('#bSaveSame').onclick=()=>saveOnce(true);
 $('#bCancel').onclick=()=>{S.editId=null;resetForm();go('lista')};
 $('#bDel').onclick=async()=>{if(!(await ask('¿Eliminar esta deficiencia?','Se borrará el registro y su foto.')))return;const id=S.editId;await DB.del(id);S.all=S.all.filter(r=>r.id!==id);S.editId=null;refreshLists();resetForm();toast('Eliminada');go('lista')};
-function editRec(id){const r=S.all.find(x=>x.id===id);if(!r)return;S.editId=id;setTipo(r.tipo);
+function editRec(id){const r=S.all.find(x=>x.id===id);if(!r)return;if(!S.editId&&sup())S.preEdit={tipo:sup().tipo,proc:sup().mtProc};S.editId=id;setTipo(r.tipo);
  $('#fSed').value=r.sed;$('#fSed').dataset.auto='0';$('#fSed').dataset.src=r.sedSrc||'';$('#fDist').value=r.distrito;$('#fCod').value=r.cod;$('#fMed').value=r.med||'';$('#fMed').dataset.auto='0';$('#fUbic').value=r.ubic;$('#fUbic').dataset.auto='0';
  if(!S.cat.some(c=>c.cod===r.tip)){fillTip('__otro');$('#fTipOtro').value=r.tip}else fillTip(r.tip);
  $('#fDesc').value=r.desc;$('#fRef').value=r.ref||'-';mtFill(r);applyMt();S.ptManual=r.lat!=null?{lat:r.lat,lon:r.lon,src:'guardada'}:null;S.fotoSrc=null;S.foto=r.foto?{blob:r.foto,fw:r.fw,fh:r.fh,fecha:r.fecha||r.ts,fsrc:'guardada',lat:r.lat,lon:r.lon,utm:r.utm||'',gsrc:'guardada',isNew:false}:null;showFoto();
@@ -291,7 +297,7 @@ function renderList(){const sel=$('#flSed'),cur=sel.value,R=recs();sel.innerHTML
  const q=$('#flQ').value.toLowerCase(),t=$('#flTipo').value,s=sel.value,nums=planNumbers();
  const rs=R.filter(r=>(!s||r.sed===s)&&(!t||r.tipo===t)&&(!q||[r.cod,r.desc,r.ubic,r.tip,r.sed].join(' ').toLowerCase().includes(q))).sort((a,b)=>nums.get(a.id)-nums.get(b.id));
  $('#lista').innerHTML=rs.length?rs.map(r=>`<div class="item" data-id="${r.id}">${r.foto?`<img data-id="${r.id}" alt="">`:'<div class="ph">sin foto</div>'}<div><div class="t">${pad2(nums.get(r.id))} · ${esc(r.cod)}</div><div><span class="tag ${r.tipo}">${r.tipo}</span><span class="tag">${esc(r.tip)}</span><span class="tag">${esc(r.sed)}</span></div><div class="s">${esc(r.desc)}</div><div class="s">${esc(r.ubic)}</div></div></div>`).join(''):'<div class="card mut">Aún no hay deficiencias en esta supervisión.</div>';
- $$('#lista img[data-id]').forEach(i=>{const r=S.all.find(x=>x.id==i.dataset.id);i.src=URL.createObjectURL(r.foto);i.onload=()=>URL.revokeObjectURL(i.src)})}
+ listImgs()}
 $('#lista').onclick=e=>{const it=e.target.closest('.item');if(it)editRec(+it.dataset.id||it.dataset.id)};
 ['#flSed','#flTipo'].forEach(s=>$(s).onchange=renderList);$('#flQ').oninput=renderList;
 
@@ -309,7 +315,7 @@ function renderSup(){const sp=sup();const n=recs().length;
  $('#supList').innerHTML=S.sups.slice().sort((a,b)=>b.creada-a.creada).map(s=>{const c=S.all.filter(r=>r.supId===s.id).length;return `<div class="sup ${s.id===S.cfg.supId?'on':''}"><div class="t">${esc(s.nombre)}</div><div class="s">${c} registros · creada ${new Date(s.creada).toLocaleDateString('es-PE')}${c-(s.bkCount||0)>0?' · <span class="bad">'+(c-(s.bkCount||0))+' sin respaldo</span>':''}</div><div class="b">${s.id!==S.cfg.supId?`<button class="btn sm" data-open="${s.id}">Abrir</button>`:'<span class="ok">● En uso</span>'}<button class="btn er sm" data-delsup="${s.id}">Eliminar</button></div></div>`}).join('');
  $('#optCopy').checked=S.cfg.copy;$('#optAutoBk').checked=S.cfg.autoBk;$('#optBkN').value=S.cfg.bkN;storageStatus()}
 $('#supList').onclick=async e=>{const o=e.target.closest('[data-open]'),d=e.target.closest('[data-delsup]');
- if(o){S.cfg.supId=o.dataset.open;await saveCfg();S.editId=null;resetForm();refreshLists();renderSup();toast('Supervisión abierta')}
+ if(o){S.preEdit=null;S.cfg.supId=o.dataset.open;await saveCfg();S.editId=null;resetForm();refreshLists();renderSup();toast('Supervisión abierta')}
  if(d){const s=S.sups.find(x=>x.id===d.dataset.delsup),rs=S.all.filter(r=>r.supId===s.id);
   if(!(await ask(`¿Eliminar «${s.nombre}»?`,`Se borrarán ${rs.length} registros y sus fotos de este teléfono.${rs.length-(s.bkCount||0)>0?' ¡ATENCIÓN: tiene registros SIN respaldo!':''}`,'Continuar')))return;
   const d2=dlg(`<h3>Confirmación final</h3><p>Escriba <b>ELIMINAR</b> para confirmar.</p><input id="dC"><div class="btns h"><button class="btn sec" id="dX">Cancelar</button><button class="btn er" id="dOk">Eliminar</button></div>`);$('#dX').onclick=()=>d2.close();
@@ -343,7 +349,7 @@ function dl(blob,name){if(CAPTURE){CAPTURE.push({blob,name});return}
 async function shareOrDl(blob,name,title){try{const f=new File([blob],name,{type:blob.type||'application/octet-stream'});if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title});return}}catch(e){if(e&&e.name==='AbortError'){dl(blob,name);return}}dl(blob,name)}
 async function backupZip(){const sp=sup(),R=recs();if(!R.length){toast('No hay registros');return}toast('Preparando respaldo…',8000);
  try{const z=new JSZip(),nums=planNumbers(),rows=[];
-  for(const r of R){const o={...r};delete o.foto;if(r.foto){o.fotoFile=`fotos/${pad2(nums.get(r.id))}_${safe(r.sed)}_${safe(r.cod)}_${r.tip}_${r.id}.jpg`;z.file(o.fotoFile,r.foto)}rows.push(o)}
+  for(const r of R){const o={...r};delete o.foto;delete o.thumb;if(r.foto){o.fotoFile=`fotos/${pad2(nums.get(r.id))}_${safe(r.sed)}_${safe(r.cod)}_${r.tip}_${r.id}.jpg`;z.file(o.fotoFile,r.foto)}rows.push(o)}
   z.file('datos.json',JSON.stringify({app:'P228',v:2,exportado:Date.now(),sup:sp,recs:rows},null,1));
   try{const mu=await DB.get('mu_'+sp.id);if(mu)z.file('muestra.json',JSON.stringify(mu))}catch(e){}
   const blob=await z.generateAsync({type:'blob',compression:'STORE'});
@@ -363,11 +369,11 @@ $('#inRestore').onchange=async e=>{const f=e.target.files[0];e.target.value='';i
    else if(typeof r0.foto==='string'&&r0.foto.startsWith('data:'))r.foto=await (await fetch(r0.foto)).blob();
    r.id=await DB.put(r);S.all.push(r)}
   if(z&&z.file('muestra.json')){try{await DB.set('mu_'+tgt.id,JSON.parse(await z.file('muestra.json').async('string')))}catch(e){}}S.muFor=null;
-  tgt.bkCount=data.recs.length;S.cfg.supId=tgt.id;await saveSups();await saveCfg();resetForm();refreshLists();renderSup();toast(`Restaurado: ${data.recs.length} registros`)}
+  tgt.bkCount=data.recs.length;S.cfg.supId=tgt.id;await saveSups();await saveCfg();resetForm();refreshLists();renderSup();toast(`Restaurado: ${data.recs.length} registros`);setTimeout(()=>thumbBackfill(),1500)}
  catch(err){console.error(err);dlgMsg('No se pudo restaurar',err.message||String(err))}};
 
 /* ================= Datos: base, SED, catálogo ================= */
-function renderDatos(){const m=S.a4meta;$('#a4status').innerHTML=S.a4?`<b>${S.a4.size.toLocaleString('es-PE')}</b> suministros · ${esc(m?m.nombre:'')}`:'Sin base cargada.';$('#bA4Clear').hidden=!(m&&!m.emb);
+function renderDatos(){setTimeout(()=>{try{renderDiag()}catch(e){}},0);const m=S.a4meta;$('#a4status').innerHTML=S.a4?`<b>${S.a4.size.toLocaleString('es-PE')}</b> suministros · ${esc(m?m.nombre:'')}`:'Sin base cargada.';$('#bA4Clear').hidden=!(m&&!m.emb);
  const sp=sup();$('#sedList').innerHTML=sp&&sp.seds.length?`<table class="t"><tr><th>SED</th><th>Distrito</th><th>Reg.</th><th></th></tr>${sp.seds.map((s,i)=>`<tr><td><b>${esc(s.cod)}</b></td><td>${esc(s.distrito)}</td><td>${recs().filter(r=>r.sed===s.cod).length}</td><td style="text-align:right"><button class="btn sec sm" data-sed="${i}">Editar</button></td></tr>`).join('')}</table>`:'<div class="mut">Aún no hay SED. Se agregan al registrar o con el botón inferior.</div>';
  renderCat()}
 function renderCat(){const f=$('#catFil').value;$('#catList').innerHTML=`<table class="t">${S.cat.map((c,i)=>(!f||c.tipo===f)?`<tr><td><b>${esc(c.cod)}</b></td><td>${esc(c.tipo)}</td><td>${esc(c.desc)}</td><td style="text-align:right"><button class="btn sec sm" data-cat="${i}">Editar</button></td></tr>`:'').join('')}</table>`}
@@ -456,7 +462,7 @@ function initLeaflet(){if(MAP||typeof L==='undefined')return;
   'Satélite (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:19}),
   'Topográfico (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:19}),
   'OpenStreetMap':L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors',maxZoom:19})};
- baseLayers['Calles (Esri)'].addTo(MAP);L.control.layers(baseLayers,null,{position:'topright',collapsed:false}).addTo(MAP);
+ baseLayers['Calles (Esri)'].addTo(MAP);L.control.layers(baseLayers,null,{position:'bottomright',collapsed:true}).addTo(MAP);
  const Loc=L.Control.extend({options:{position:'topleft'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar');d.innerHTML='<a href="#" title="Mi ubicación" style="font-size:18px;font-weight:700;color:#1E5AA8">◎</a>';d.onclick=e=>{e.preventDefault();verMe()};return d}});MAP.addControl(new Loc());
  const Fol=L.Control.extend({options:{position:'topleft'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar');d.innerHTML='<a href="#" id="mpFollowBtn" title="Seguir mi ubicación" style="font-size:16px;background:#fff;color:#1E5AA8">🧭</a>';L.DomEvent.disableClickPropagation(d);d.onclick=e=>{e.preventDefault();setFollow(!meFollow);toast(meFollow?'Siguiendo su ubicación':'Seguimiento desactivado')};return d}});MAP.addControl(new Fol());MAP.on('dragstart',()=>{if(meFollow){setFollow(false);toast('Seguimiento desactivado (movió el mapa)')}});
  mapLayer=L.layerGroup().addTo(MAP)}
@@ -471,7 +477,7 @@ function renderMap(){
  const exts=[...new Set(S.ext.map(p=>p.archivo))];$('#mpExtList').innerHTML=S.ext.length?`Importados: <b>${S.ext.length}</b> puntos de ${exts.length} archivo(s) (${esc(exts.join(', '))}) · <a href="#" id="mpClr">quitar importados</a>`:'Aún no hay puntos importados de otros supervisores.';
  const c=$('#mpClr');if(c)c.onclick=async e=>{e.preventDefault();if(!(await ask('¿Quitar los puntos importados?','Sus propios registros no se tocan.')))return;S.ext=[];await DB.set('extPts',[]);renderMap()};
  if(typeof L==='undefined'){$('#mpInfo').innerHTML='<span class="bad">No se encontró Leaflet (carpeta vendor/).</span>';return}
- initLeaflet();drawPoints(false);setTimeout(()=>{MAP.invalidateSize();drawPoints(true);startGPS();updateMe();muMapDraw(!mapPoints().length||!!S.muFocus)},120)}
+ initLeaflet();drawPoints(false);setTimeout(()=>{MAP.invalidateSize();drawPoints(true);startGPS();updateMe();muMapDraw(!!(S.mu&&$('#mpMu').checked)||!mapPoints().length||!!S.muFocus)},120)}
 function drawPoints(fit){mapLayer.clearLayers();const pts=mapPoints(),drag=$('#mpDrag').checked;const sinGeo=recs().filter(r=>r.lat==null).length;
  $('#mpInfo').innerHTML=`${pts.length} puntos en el mapa${sinGeo?` · <span class="bad">${sinGeo} registros de esta supervisión sin georreferencia</span>`:''}`;
  const ll=[];
@@ -645,7 +651,7 @@ function renderList(){const fs=$('#flSup');let sv=fs.value||'cur';
   .sort((a,b)=>a.supId===b.supId?num(a)-num(b):(supOf(a).nombre||'').localeCompare(supOf(b).nombre||''));
  const multi=sv==='all';
  $('#lista').innerHTML=`<div class="mut" style="margin:0 2px 8px">${rs.length} deficiencia(s)${s?' · '+esc(s):''}</div>`+(rs.length?rs.map(r=>`<div class="item" data-id="${r.id}">${r.foto?`<img data-id="${r.id}" alt="">`:'<div class="ph">sin foto</div>'}<div><div class="t">${pad2(num(r))} · ${esc(isMT(r)&&r.defCod?r.defCod+(r.cod?' · '+r.cod:''):r.cod)}${isDup(r)?' <span class="tag dup">DUPLICADA</span>':''}</div><div><span class="tag ${r.tipo}">${r.tipo}</span><span class="tag">${esc(r.tip)}</span><span class="tag">${isMT(r)?'Alim. ':''}${esc(r.sed)}</span>${isMT(r)&&r.estV?`<span class="tag">${esc(r.estV)}</span>`:''}${multi||r.supId!==S.cfg.supId?`<span class="tag">${esc(supOf(r).supervisor||supOf(r).nombre||'')}</span>`:''}${r.lat==null?'<span class="tag dup">sin GPS</span>':''}</div><div class="s">${esc(r.desc)}</div><div class="s">${esc(r.ubic)}</div></div></div>`).join(''):'<div class="card mut">No hay deficiencias para mostrar.</div>');
- $$('#lista img[data-id]').forEach(i=>{const r=S.all.find(x=>x.id==i.dataset.id);i.src=URL.createObjectURL(r.foto);i.onload=()=>URL.revokeObjectURL(i.src)})}
+ listImgs()}
 $('#flSup').onchange=()=>{$('#flSed').value='';renderList()};
 
 /* ================= Exportar: varias supervisiones ================= */
@@ -663,7 +669,7 @@ function buildPlan(list){const items=[{t:'cover'}];let n=0;const R=list||recs();
  return items}
 function planNumbers(list){const m=new Map();buildPlan(list).forEach(i=>i.t==='page'&&i.recs.forEach(x=>m.set(x.r.id,x.n)));return m}
 function problems(){const p=[];expList().forEach(r=>{if(!r.foto)p.push(`Falta foto: ${r.cod} (${r.tip})`);if(!r.ubic)p.push(`Sin ubicación: ${r.cod}`);if(r.lat==null)p.push(`Sin coordenadas: ${r.cod} (${r.tip})`)});return p}
-function renderExp(){const sp=sup();$('#xAnexo').value=sp.anexo;$('#xTitulo').value=sp.titulo;const sel=expSel();
+function renderExp(){$('#xFitCover').checked=S.cfg.fotoFit==='cover';const sp=sup();$('#xAnexo').value=sp.anexo;$('#xTitulo').value=sp.titulo;const sel=expSel();
  $('#xSups').innerHTML=S.sups.slice().sort((a,b)=>b.creada-a.creada).map(s=>{const c=S.all.filter(r=>r.supId===s.id).length;return `<label class="tg"><input type="checkbox" data-xs="${s.id}" ${sel.includes(s.id)?'checked':''}> ${esc(s.nombre)} <span class="mut">· ${esc(s.supervisor||'sin supervisor')} · ${c} reg.</span></label>`}).join('');
  const dups=expDups();$('#xDup').innerHTML=dups.length?`<div class="warn"><b>${dups.length} deficiencia(s) duplicada(s)</b> (mismo ${'suministro/código'} y tipificación):<ul>${dups.slice(0,10).map(a=>`<li>${esc(a[0].cod)} · ${esc(a[0].tip)}: ${a.map(r=>esc(supOf(r).supervisor||supOf(r).nombre||'')).join(' / ')}</li>`).join('')}${dups.length>10?`<li>… y ${dups.length-10} más</li>`:''}</ul><label class="tg"><input type="checkbox" id="xExDup" ${S.cfg.exDup?'checked':''}> Excluir duplicadas del anexo (se deja la primera registrada)</label></div>`:'';
  const e=$('#xExDup');if(e)e.onchange=()=>{S.cfg.exDup=e.checked;saveCfg();renderExp()};
@@ -691,6 +697,8 @@ function verMe(){const go=()=>{updateMe();MAP.setView([S.gps.lat,S.gps.lon],Math
  navigator.geolocation.getCurrentPosition(p=>{S.gps={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy,t:Date.now()};go()},
   e=>{const ios=/iPhone|iPad/.test(navigator.userAgent);dlgMsg('No se obtuvo su ubicación',e.code===1?(ios?'Permiso de ubicación denegado. En el iPhone: Ajustes → Privacidad y seguridad → Localización → (su navegador) → «Mientras se usa la app» y active «Ubicación exacta». Luego recargue la página.':'Permiso de ubicación denegado. Toque el candado junto a la dirección → Permisos → Ubicación → Permitir, y active la ubicación del teléfono.'):'El GPS no respondió. Salga al aire libre y vuelva a tocar ◎.')},{enableHighAccuracy:true,timeout:25000,maximumAge:0})}
 
+$('#xFitCover').onchange=()=>{S.cfg.fotoFit=$('#xFitCover').checked?'cover':'contain';saveCfg();toast($('#xFitCover').checked?'Las fotos se recortarán para llenar el recuadro':'Las fotos saldrán completas, sin recortar')};
+
 /* ================= Actas de Fiscalización BT (F5-PO241-PE-01-G03) ================= */
 const OFI={'1002':'Poste en mal estado de conservación o inapropiado para la función de apoyo.','1008':'Poste inclinado más de 5º.','1012':'Estructura expuesta al impacto vehicular.','1034':'Partes rígidas bajo tensión no protegidas, incumplen DS respecto a edificación.','1036':'Partes rígidas bajo tensión no protegidas, incumplen DS respecto a líneas de comunicaciones.','1042':'Protección mecánica de cable de MT rota, inexistente, insuficiente o de material inadecuado.','1072':'Retenida en mal estado.','1074':'Retenida sin conexión efectiva de puesta a tierra o sin aislador de retenida.','1082':'Sistema de puesta a tierra inexistente, incompleto o en mal estado en estructuras con terminal de cable y/o equipos de maniobra, regulación, medición, protección.','1086':'Resistencia de puesta a tierra > máxima normada.',
 '2002':'Poste en mal estado de conservación o inapropiado para la función de apoyo.','2004':'Poste inclinado más de 5º.','2008':'Estructura expuesta al impacto vehicular.','2024':'Partes rígidas bajo tensión no protegidas incumplen DS respecto a edificación.','2026':'Partes rígidas bajo tensión no protegidas incumplen DS respecto a líneas de comunicaciones.','2034':'Protección mecánica de cable de MT rota, inexistente o insuficiente.','2040':'Mal estado de conservación de cruceta, ménsula, soporte de transformador o de otros equipos.','2072':'Retenida en mal estado.','2074':'Retenida sin conexión a puesta a tierra o sin aislador de retenida.','2082':'Sistema de puesta a tierra inexistente, incompleto o en mal estado.','2086':'Resistencia de puesta a tierra > máxima normada.','2104':'Tablero y/o caja portamedidor sin conexión a puesta a tierra.','2106':'Tablero y/o caja portamedidor fácilmente accesible, en mal estado.','2132':'Distancia de SED a estación de combustible menor al normado.',
@@ -714,7 +722,7 @@ function computeActas(){const c=actaCfg(),sp=sup(),ov=sp.actaOv,R=expList();cons
   for(let i=0;i<G.recs.length;i+=MAXF){const rs=G.recs.slice(i,i+MAXF),key=`${G.mt?(G.reg?'MR|':'MT|'):''}${G.sed}|${G.day}|${i/MAXF}`,o=ov[key]||{};
    if(G.mt){const ts=rs.map(r=>r.fecha||r.ts),A=(window.ALIMS||{})[G.sed];
     const pv=mode(rs.map(r=>r.prov?String(r.prov).replace(/\b\w/g,x=>x.toUpperCase()).replace(/\B\w/g,x=>x.toLowerCase()):''));
-    const dft={fecha:G.day,hi:hhmm(Math.min(...ts)),hf:hhmm(Math.max(...ts)),set:(sp.setAlim||{})[G.sed]||'',dep:regT(rs.find(r=>r.region)?.region||curReg()),prov:pv||(A?A[0]:'')};
+    const dft={fecha:G.day,hi:hhmm(Math.min(...ts)),hf:hhmm(Math.max(...ts)),set:(sp.setAlim||{})[G.sed]||'',dep:regT(rs.find(r=>r.region)?.region||(curReg()==='TODAS'?'LORETO':curReg())),prov:pv||(A?A[0]:'')};
     actas.push(Object.assign({key,mt:true,reg:G.reg,sed:G.sed,n:nm++,defs:rs.map(r=>({r,n:nd++}))},dft,o));continue}
    const ts=rs.map(r=>r.fecha||r.ts);const ubis=rs.map(r=>r.ubigeo||(r.tipo==='CE'&&S.a4?(S.a4.find(r.cod)||{}).ubi:''));const ubi=mode(ubis);
    const dft={fecha:G.day,hi:hhmm(Math.min(...ts)),hf:hhmm(Math.max(...ts)),sector:(S.a4&&S.a4.sedSector.get(G.sed))||'',ubigeo:ubi,dpd:ubi?`Loreto/${PROV[ubi.slice(0,4)]||''}/${UBI[ubi]||''}`:'Loreto//',loc:mode(rs.map(r=>r.distrito))};
@@ -854,15 +862,17 @@ async function makePDF(o={}){const {jsPDF}=window.jspdf,plan=buildExportPlan();c
 
 /* Foto recortada al tamaño exacto del recuadro (centrada), para que coincida con la tabla del anexo */
 const COVER=new Map();
-async function coverBytes(r,wmm,hmm){const key=r.id+'|'+wmm+'x'+hmm;if(COVER.has(key))return COVER.get(key);
- const bmp=await decodeImg(r.foto);const sw=bmp.width||bmp.naturalWidth,sh=bmp.height||bmp.naturalHeight,ta=wmm/hmm;
- let cw=sw,ch=sh,cx=0,cy=0;if(sw/sh>ta){cw=sh*ta;cx=sw-cw}else{ch=sw/ta;cy=0} /* se ancla arriba-derecha para no cortar la fecha y coordenadas estampadas */
- const W=Math.min(800,Math.round(cw)),H=Math.round(W/ta);
- /* Paso 1: escalar la foto COMPLETA (sin recorte de origen) a un lienzo intermedio de tamaño entero.
-    Paso 2: recortar de ese lienzo con coordenadas enteras. Así se evitan las líneas blancas que Safari (iPhone) dibuja al recortar con coordenadas fraccionarias. */
- const s=W/cw,iw=Math.max(W,Math.round(sw*s)),ih=Math.max(H,Math.round(sh*s));const t=document.createElement('canvas');t.width=iw;t.height=ih;const tg=t.getContext('2d');tg.imageSmoothingQuality='high';tg.drawImage(bmp,0,0,iw,ih);
- const cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.drawImage(t,iw-W,0,W,H,0,0,W,H);t.width=t.height=0;
- const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',.85));const u=new Uint8Array(await blob.arrayBuffer());COVER.set(key,u);if(COVER.size>400)COVER.delete(COVER.keys().next().value);return u}
+async function coverBytes(r,wmm,hmm){const fit=S.cfg.fotoFit==='cover'?'cover':'contain',key=r.id+'|'+wmm+'x'+hmm+'|'+fit;if(COVER.has(key))return COVER.get(key);
+ const bmp=await decodeImg(r.foto);const sw=bmp.width||bmp.naturalWidth,sh=bmp.height||bmp.naturalHeight,ta=wmm/hmm;let cv;
+ if(fit==='contain'){/* Foto COMPLETA, sin recortar: se ajusta dentro del recuadro y el espacio sobrante queda en blanco */
+  const H=1000,W=Math.round(H*ta),k=Math.min(W/sw,H/sh),dw=Math.round(sw*k),dh=Math.round(sh*k),dx=Math.round((W-dw)/2),dy=Math.round((H-dh)/2);
+  cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.imageSmoothingQuality='high';g.drawImage(bmp,dx,dy,dw,dh)}
+ else{let cw=sw,ch=sh;if(sw/sh>ta){cw=sh*ta}else{ch=sw/ta} /* recorte anclado arriba-derecha */
+  const W=Math.min(800,Math.round(cw)),H=Math.round(W/ta);
+  const s=W/cw,iw=Math.max(W,Math.round(sw*s)),ih=Math.max(H,Math.round(sh*s));const t=document.createElement('canvas');t.width=iw;t.height=ih;const tg=t.getContext('2d');tg.imageSmoothingQuality='high';tg.drawImage(bmp,0,0,iw,ih);
+  cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.drawImage(t,iw-W,0,W,H,0,0,W,H);t.width=t.height=0}
+ if(bmp.close)try{bmp.close()}catch(e){}
+ const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',.85));cv.width=cv.height=0;const u=new Uint8Array(await blob.arrayBuffer());COVER.set(key,u);if(COVER.size>400)COVER.delete(COVER.keys().next().value);return u}
 
 /* Anexo en el MISMO orden y numeración que las actas: Foto N° = correlativo del N° de Deficiencia */
 function buildExportPlan(){const A=computeActas();const items=[{t:'cover'}];
@@ -1004,7 +1014,10 @@ const ECOL={PS:'#EF6C00',SD:'#2e7d32',SP:'#7B1FA2',NE:'#37474f'},PEND='#9e9e9e';
 const nrm=s=>String(s??'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
 const estCod=s=>{const t=nrm(s);if(!t)return'';if(/^(ps|sd|sp|ne)$/.test(t))return t.toUpperCase();if(/por subs/.test(t))return'PS';if(/definitiva/.test(t))return'SD';if(/preventiva/.test(t))return'SP';if(/no exist/.test(t))return'NE';return String(s).trim()};
 const curReg=()=>(sup()&&sup().region)||'LORETO';
-const regT=k=>(REG[k]||{}).t||k;
+const regT=k=>k==='TODAS'?'todas las regiones':(REG[k]||{}).t||k;
+const regKey=s=>{const t=nrm(s).toUpperCase();return REG[t]?t:t};
+/* Filas de la muestra de la región elegida arriba (o todas) */
+const muRows=()=>{if(!S.mu)return[];const k=curReg();return k==='TODAS'?S.mu.rows:S.mu.rows.filter(r=>(r.reg||S.mu.region||'LORETO')===k)};
 function utmRegion(E,N,reg){const b=(REG[reg]||REG.LORETO).bb;if(!(E>0&&N>0))return null;
  for(const z of [18,17,19]){const p=utmInv(z,E,N,true);if(p.lon>=b[0]&&p.lon<=b[2]&&p.lat>=b[1]&&p.lat<=b[3])return p}
  const p=utmInv(reg==='CAJAMARCA'?17:18,E,N,true);return p.lat<5&&p.lat>-20?p:null}
@@ -1018,34 +1031,39 @@ function muIndex(){S.muMap=new Map();(S.mu?S.mu.rows:[]).forEach(r=>S.muMap.set(
 function muDone(){const m=new Map();S.all.forEach(r=>{if(isReg(r)&&r.defCod)m.set(String(r.defCod).toUpperCase(),r)});return m}
 const cellTxt=v=>{if(v==null)return'';if(v instanceof Date)return fmtFecha(v);if(typeof v==='object'){if('result' in v)return cellTxt(v.result);if(v.richText)return v.richText.map(t=>t.text).join('');if('text' in v)return String(v.text);return''}return String(v).trim()};
 async function muImport(file){toast('Leyendo la muestra… (puede tardar con archivos grandes)',60000);
- const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());
- let ws=null,hr=0,H=[];
- for(const w of wb.worksheets){for(let i=1;i<=Math.min(15,w.rowCount);i++){const vals=(w.getRow(i).values||[]).map(cellTxt).map(nrm);if(vals.includes('codigo')&&(vals.includes('tipo de deficiencia')||vals.includes('codigo instalacion'))){ws=w;hr=i;H=vals;break}}if(ws)break}
- if(!ws)throw new Error('No se encontró la fila de títulos (se necesitan columnas «Código» y «Tipo de Deficiencia» o «Código Instalación»), como en el listado de deficiencias de la concesionaria.');
+ let H=[],HR=[],ROWS=null;
+ try{const lr=await muReadRows(file);if(lr){HR=lr.H;H=lr.H.map(v=>nrm(v));ROWS=lr.rows}}catch(e){logErr('muestra-lean',e)}
+ if(!ROWS){const wb=new ExcelJS.Workbook();await wb.xlsx.load(await file.arrayBuffer());
+  for(const w of wb.worksheets){let hr=0;for(let i=1;i<=Math.min(15,w.rowCount);i++){const raw=(w.getRow(i).values||[]).map(cellTxt),vals=raw.map(nrm);if(vals.includes('codigo')&&(vals.includes('tipo de deficiencia')||vals.includes('codigo instalacion'))){hr=i;H=vals;HR=raw;break}}
+   if(hr){ROWS=[];w.eachRow({includeEmpty:false},(row,i)=>{if(i>hr)ROWS.push((row.values||[]).map(cellTxt))});break}}}
+ if(!ROWS)throw new Error('No se encontró la fila de títulos (se necesitan columnas «Código» y «Tipo de Deficiencia» o «Código Instalación»), como en el listado de deficiencias de la concesionaria.');
  const col=n=>H.indexOf(n),find=re=>{let k=-1;H.forEach((h,i)=>{if(re.test(h))k=i});return k};
  const C={cod:col('codigo'),ti:col('tipo de instalacion'),ci:col('codigo instalacion'),sum:col('suministro cercano'),eo:col('estado original'),er:find(/^estado (enero|febrero|marzo|abril|mayo|junio|julio|agosto|setiembre|septiembre|octubre|noviembre|diciembre) \d{4}$/),
   obs:col('observaciones'),r1:col('referencia 1'),r2:col('referencia 2'),e:col('utm este'),n:col('utm norte'),sed:col('codigo centro transformacion'),alim:col('codigo alimentador mt'),tip:col('tipo de deficiencia'),dtip:col('descripcion de tipificacion'),reg:col('region'),prov:col('provincia'),dist:col('distrito'),ubi:col('codigo ubigeo')};
- const erName=C.er>=0?(ws.getRow(hr).values||[])[C.er]:'';
- const reg=curReg(),all=[];let otras=0;
- ws.eachRow({includeEmpty:false},(row,i)=>{if(i<=hr)return;const v=row.values||[],g=k=>C[k]>=0?cellTxt(v[C[k]]):'';const cod=g('cod');if(!cod)return;
-  if(C.reg>=0&&nrm(g('reg'))!==nrm(reg)){otras++;return}
+ const erName=C.er>=0?HR[C.er]:'';
+ const reg0=curReg()==='TODAS'?'LORETO':curReg(),all=[];
+ for(const v of ROWS){const g=k=>C[k]>=0?cellTxt(v[C[k]]):'';const cod=g('cod');if(!cod)continue;
+  const reg=C.reg>=0&&g('reg')?regKey(g('reg')):reg0;
   const E=parseFloat(g('e').replace(',','.')),N=parseFloat(g('n').replace(',','.'));const p=utmRegion(E,N,reg);
-  all.push({cod,ti:g('ti').replace(/^\d+\s*:\s*/,''),ci:g('ci'),sum:g('sum'),eo:estCod(g('eo')),er:estCod(g('er')),obs:g('obs'),r1:g('r1'),r2:g('r2'),e:E||null,n:N||null,lat:p?+p.lat.toFixed(7):null,lon:p?+p.lon.toFixed(7):null,
-   sed:g('sed'),alim:g('alim').toUpperCase(),tip:g('tip').replace(/\.0$/,''),dtip:g('dtip'),prov:g('prov'),dist:g('dist'),ubi:g('ubi')})});
- if(!all.length)throw new Error(otras?`El archivo no tiene deficiencias de ${regT(reg)} (sí tiene ${otras} de otras regiones). Elija la región correcta arriba y vuelva a subirlo.`:'El archivo no tiene filas con código de deficiencia.');
- S.mu={nombre:file.name,at:Date.now(),region:reg,estadoCol:cellTxt(erName),rows:all};S.muFor=S.cfg.supId;await DB.set('mu_'+S.cfg.supId,S.mu);muIndex();muRender();
- const sg=all.filter(r=>r.lat==null).length;dlgMsg('Muestra cargada',`${all.length} deficiencias de ${regT(reg)}${otras?` (se omitieron ${otras} de otras regiones)`:''}. ${all.length-sg} georreferenciadas${sg?`, ${sg} sin coordenadas UTM`:''}. Estado reportado: ${S.mu.estadoCol||'Estado Original'}.`)}
+  all.push({cod,reg,ti:g('ti').replace(/^\d+\s*:\s*/,''),ci:g('ci'),sum:g('sum'),eo:estCod(g('eo')),er:estCod(g('er')),obs:g('obs'),r1:g('r1'),r2:g('r2'),e:E||null,n:N||null,lat:p?+p.lat.toFixed(7):null,lon:p?+p.lon.toFixed(7):null,
+   sed:g('sed'),alim:g('alim').toUpperCase(),tip:g('tip').replace(/\.0$/,''),dtip:g('dtip'),prov:g('prov'),dist:g('dist'),ubi:g('ubi')})}
+ ROWS=null;
+ if(!all.length)throw new Error('El archivo no tiene filas con código de deficiencia.');
+ const porReg={};all.forEach(r=>porReg[r.reg]=(porReg[r.reg]||0)+1);
+ S.mu={nombre:file.name,at:Date.now(),region:reg0,estadoCol:cellTxt(erName),rows:all};S.muFor=S.cfg.supId;await DB.set('mu_'+S.cfg.supId,S.mu);muIndex();muRender();
+ const sg=all.filter(r=>r.lat==null).length;dlgMsg('Muestra cargada',`${all.length} deficiencias: ${Object.entries(porReg).map(([k,n])=>`${regT(k)} ${n}`).join(' · ')}. ${all.length-sg} georreferenciadas${sg?`, ${sg} sin coordenadas UTM`:''}. Estado reportado: ${S.mu.estadoCol||'Estado Original'}.`)}
 
 /* ---------- Panel Regular ---------- */
-function muAlims(){const g=new Map();(S.mu?S.mu.rows:[]).forEach(r=>{const k=r.alim||'';g.set(k,(g.get(k)||0)+1)});return [...g.entries()].sort((a,b)=>a[0].localeCompare(b[0]))}
-function muRender(){if(!$('#muPanel'))return;$('#muReg').value=curReg();const done=muDone();
+function muAlims(){const g=new Map();muRows().forEach(r=>{const k=r.alim||'';g.set(k,(g.get(k)||0)+1)});return [...g.entries()].sort((a,b)=>a[0].localeCompare(b[0]))}
+function muRender(){if(!$('#muPanel'))return;setTimeout(()=>{try{muNearRender(true)}catch(e){}},0);$('#muReg').value=curReg();const done=muDone();
  if(!S.mu){$('#muStat').innerHTML='<span class="bad">Aún no hay muestra en esta supervisión.</span> Suba el Excel (formato del listado de deficiencias de la concesionaria).';$('#muAlim').innerHTML='<option value="">—</option>';$('#dlMu').innerHTML='';return}
- const R=S.mu.rows,ok=R.filter(r=>done.has(String(r.cod).toUpperCase())).length;
- $('#muStat').innerHTML=`Muestra: <b>${esc(S.mu.nombre)}</b> · ${R.length} deficiencias · <b>${ok}</b> verificadas · ${R.length-ok} pendientes`;
+ const R=muRows(),ok=R.filter(r=>done.has(String(r.cod).toUpperCase())).length;
+ $('#muStat').innerHTML=`Muestra: <b>${esc(S.mu.nombre)}</b> · ${esc(regT(curReg()))}: ${R.length} deficiencias · <b>${ok}</b> verificadas · ${R.length-ok} pendientes`;
  const sel=$('#muAlim'),cur=(sup()&&sup().muAlim)||'';sel.innerHTML=`<option value="">Todos los alimentadores (${R.length})</option>`+muAlims().map(([a,n])=>{const k=R.filter(r=>(r.alim||'')===a&&done.has(String(r.cod).toUpperCase())).length;return `<option value="${esc(a||'__')}">${esc(a||'(sin alimentador)')} · ${k}/${n}</option>`}).join('');sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
- const fa=sel.value;$('#dlMu').innerHTML=R.filter(r=>!fa||(r.alim||'__')===fa).slice(0,4000).map(r=>{const d=done.get(String(r.cod).toUpperCase());return `<option value="${esc(r.cod)}">${esc((d?'✔ '+(d.estV||''):'pendiente')+' · '+r.tip+' · '+(r.ci||''))}</option>`}).join('')}
+ const fa=sel.value;$('#dlMu').innerHTML=R.filter(r=>!fa||(r.alim||'__')===fa).slice(0,1500).map(r=>{const d=done.get(String(r.cod).toUpperCase());return `<option value="${esc(r.cod)}">${esc((d?'✔ '+(d.estV||''):'pendiente')+' · '+r.tip+' · '+(r.ci||''))}</option>`}).join('')}
 $('#segProc').onclick=e=>{const b=e.target.closest('button');if(!b||!sup())return;sup().mtProc=b.dataset.p;saveSups();if(!S.editId){mtReset(false)}applyMt();muRender()};
-$('#muReg').onchange=()=>{if(!sup())return;sup().region=$('#muReg').value;saveSups();if(S.mu&&S.mu.region!==curReg())toast('La muestra cargada es de '+regT(S.mu.region)+'. Si cambió de región, vuelva a subir la muestra.',5000)};
+function setReg(v){if(!sup())return;sup().region=v;sup().muAlim='';saveSups();$('#muReg').value=v;if($('#mpMuReg'))$('#mpMuReg').value=v;muRender();if(MAP)muMapDraw(true)}
+$('#muReg').onchange=()=>setReg($('#muReg').value);$('#mpMuReg').onchange=()=>setReg($('#mpMuReg').value);
 $('#muAlim').onchange=()=>{const v=$('#muAlim').value;if(sup()){sup().muAlim=v;saveSups()}if(v&&v!=='__'){$('#fSed').value=v;$('#fSed').dispatchEvent(new Event('change'))}muRender()};
 $('#bMuLoad').onclick=()=>$('#inMu').click();
 $('#inMu').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(S.mu&&!(await ask('¿Reemplazar la muestra?',`Ya hay una muestra cargada (${S.mu.rows.length} deficiencias). Los registros ya verificados no se borran.`,'Reemplazar')))return;
@@ -1066,25 +1084,39 @@ function muShow(){const r=S.muRow,v=$('#fMuCod').value.trim();if(!v){$('#muBox')
 function muClear(){S.muRow=null;S.muPt=null;$('#fMuCod').value='';$('#muBox').innerHTML=''}
 const muDesc=r=>[r.dtip,r.obs,r.sum?'Sum: '+r.sum:''].filter(Boolean).join(' - ');
 function muCollect(d){const r=S.muRow,g=(k,s)=>mtShow(k)?$(s).value.trim():'',dv=!$('#dvdhBox').hidden;if(!r)return Object.assign(d,{alim:d.sed,mReg:true,defCod:'',tip:'',desc:''});
- return Object.assign(d,{alim:d.sed||r.alim,sed:d.sed||r.alim,mReg:true,mu:r,defCod:String(r.cod),distrito:r.dist,prov:r.prov,region:curReg(),cod:r.ci,tpunto:r.ti,tip:r.tip,desc:muDesc(r),ubic:'',ref:r.r1||'',ref2:r.r2||'',estO:r.er||r.eo||'',
+ return Object.assign(d,{alim:d.sed||r.alim,sed:d.sed||r.alim,mReg:true,mu:r,defCod:String(r.cod),distrito:r.dist,prov:r.prov,region:r.reg||(curReg()==='TODAS'?'LORETO':curReg()),cod:r.ci,tpunto:r.ti,tip:r.tip,desc:muDesc(r),ubic:'',ref:r.r1||'',ref2:r.r2||'',estO:r.er||r.eo||'',
   estV:mtShow('estV')?($('#segEstV').dataset.v||'PS'):'',coment:g('coment','#fComent'),dv:dv?num2($('#fDV').value):'',dh:dv?num2($('#fDH').value):''})}
 
 /* ---------- Capa de la muestra en el Mapa Observaciones ---------- */
 let muLayer=null;
+/* Ficha del punto: incluye las otras deficiencias en el mismo sitio (los puntos encimados) */
+function muPopup(r){const done=muDone(),dv=x=>done.get(String(x.cod).toUpperCase()),d=dv(r),e=d?(d.estV||'PS'):'',col=d?(ECOL[e]||'#607d8b'):PEND;
+ const same=r.lat!=null?muRows().filter(x=>x!==r&&x.lat!=null&&distM(r.lat,r.lon,x.lat,x.lon)<4):[];
+ return `<div class="pop"><b>${esc(r.cod)}</b> · ${esc(r.ti)} ${esc(r.ci)}<br><b>${esc(r.tip)}</b> ${esc(r.dtip||'')}<br><span style="color:#667">${esc(r.obs||'')}</span><br>Alim. ${esc(r.alim||'—')} · SED ${esc(r.sed||'—')}<br>Reportado: <b>${esc(r.er||r.eo||'—')}</b>${d?` · Verificado: <b style="color:${col}">${esc(e)}</b>`:' · <b>pendiente</b>'}<br><a href="#" data-mu="${esc(r.cod)}">${d?'Ver / editar verificación':'✔ Verificar esta deficiencia'}</a>`+
+ (same.length?`<div style="margin-top:6px;border-top:1px solid #ddd;padding-top:4px"><b>En este mismo punto (${same.length}):</b>${same.slice(0,12).map(x=>{const y=dv(x);return `<br><a href="#" data-mu="${esc(x.cod)}">${esc(x.cod)}</a> · ${esc(x.tip)} · ${y?'✔ '+esc(y.estV||''):'<b>pendiente</b>'}`}).join('')}</div>`:'')+`</div>`}
 async function muMapDraw(fit){await muEnsure();const card=$('#mpMuCard');if(!card)return;card.hidden=!S.mu;if(!MAP||typeof L==='undefined')return;
- if(!muLayer)muLayer=L.layerGroup().addTo(MAP);muLayer.clearLayers();if(!S.mu||!$('#mpMu').checked){$('#mpMuInfo').textContent='';return}
+ if(!muLayer)muLayer=L.layerGroup().addTo(MAP);muLayer.clearLayers();S.muMk=new Map();
+ if(sup()&&$('#mpPend').checked!==!!sup().mpPend)$('#mpPend').checked=!!sup().mpPend;
+ if(!S.mu||!$('#mpMu').checked){$('#mpMuInfo').textContent='';mpProgRender([],{pend:0});return}
  const sel=$('#mpMuAlim'),cur=sel.value||(sup()&&sup().muAlim)||'';sel.innerHTML=`<option value="">Todos los alimentadores</option>`+muAlims().map(([a,n])=>`<option value="${esc(a||'__')}">${esc(a||'(sin alimentador)')} (${n})</option>`).join('');sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
- const done=muDone(),fa=sel.value,R=S.mu.rows.filter(r=>r.lat!=null&&(!fa||(r.alim||'__')===fa));const rend=L.canvas({padding:.3});const ll=[];let k=0,focus=null;const cnt={pend:0,PS:0,SD:0,SP:0,NE:0};
+ $('#mpMuReg').value=curReg();const done=muDone(),fa=sel.value,R=muRows().filter(r=>r.lat!=null&&(!fa||(r.alim||'__')===fa));const rend=L.canvas({padding:.3});const ll=[];let focus=null;const cnt={pend:0,PS:0,SD:0,SP:0,NE:0};const solo=$('#mpPend').checked;
  for(const r of R){const d=done.get(String(r.cod).toUpperCase()),e=d?(d.estV||'PS'):'',col=d?(ECOL[e]||'#607d8b'):PEND;cnt[d?e:'pend']=(cnt[d?e:'pend']||0)+1;
-  const m=(r.ti==='SED'?L.marker([r.lat,r.lon],{icon:triIcon(col,d?20:17)}):L.circleMarker([r.lat,r.lon],{renderer:rend,radius:d?7:6,color:'#fff',weight:1.5,fillColor:col,fillOpacity:.95})).addTo(muLayer);ll.push([r.lat,r.lon]);
-  m.bindPopup(()=>`<div class="pop"><b>${esc(r.cod)}</b> · ${esc(r.ti)} ${esc(r.ci)}<br><b>${esc(r.tip)}</b> ${esc(r.dtip||'')}<br><span style="color:#667">${esc(r.obs||'')}</span><br>Alim. ${esc(r.alim||'—')} · SED ${esc(r.sed||'—')}<br>Reportado: <b>${esc(r.er||r.eo||'—')}</b>${d?` · Verificado: <b style="color:${col}">${esc(e)}</b>`:' · <b>pendiente</b>'}<br><a href="#" data-mu="${esc(r.cod)}">${d?'Ver / editar verificación':'✔ Verificar esta deficiencia'}</a></div>`);
+  if(solo&&d)continue;
+  const m=(d?L.marker([r.lat,r.lon],{icon:haloIcon(col,r.ti==='SED'),zIndexOffset:500}):r.ti==='SED'?triMarker([r.lat,r.lon],{renderer:rend,radius:7,color:'#fff',weight:1.5,fillColor:col,fillOpacity:.95}):L.circleMarker([r.lat,r.lon],{renderer:rend,radius:6,color:'#fff',weight:1.5,fillColor:col,fillOpacity:.95})).addTo(muLayer);ll.push([r.lat,r.lon]);
+  m.bindPopup(()=>muPopup(r));S.muMk.set(String(r.cod).toUpperCase(),m);
   if(S.muFocus&&String(r.cod)===String(S.muFocus))focus=m}
- $('#mpMuInfo').innerHTML=`${R.length} puntos de la muestra · pendientes <b>${cnt.pend}</b> · PS ${cnt.PS||0} · SD ${cnt.SD||0} · SP ${cnt.SP||0} · NE ${cnt.NE||0}`+(S.mu.rows.length-S.mu.rows.filter(r=>r.lat!=null).length?` · <span class="bad">${S.mu.rows.filter(r=>r.lat==null).length} sin UTM</span>`:'');
- if(focus){setFollow(false);MAP.setView(focus.getLatLng(),18);focus.openPopup();S.muFocus=null}else if(fit&&ll.length)MAP.fitBounds(ll,{padding:[20,20],maxZoom:17})}
+ const R0=muRows();$('#mapObs').classList.toggle('nohalo',done.size>150);$('#mpMuInfo').innerHTML=`${esc(regT(curReg()))}: ${R.length} puntos · pendientes <b>${cnt.pend}</b> · PS ${cnt.PS||0} · SD ${cnt.SD||0} · SP ${cnt.SP||0} · NE ${cnt.NE||0}`+(R0.some(r=>r.lat==null)?` · <span class="bad">${R0.filter(r=>r.lat==null).length} sin UTM</span>`:'');
+ mpProgRender(R,cnt);if(!$('#mpNear').hidden)mpNearRender();
+ if(focus){setFollow(false);MAP.setView(focus.getLatLng(),18);focus.openPopup();S.muFocus=null}else if(fit&&ll.length)MAP.fitBounds(ll,{padding:[30,30],maxZoom:17})}
 $('#mpMu').onchange=()=>{drawPoints(false);muMapDraw(true)};$('#mpMuAlim').onchange=()=>muMapDraw(true);
 document.addEventListener('click',e=>{const a=e.target.closest('a[data-mu]');if(!a)return;e.preventDefault();const code=a.dataset.mu,d=muDone().get(String(code).toUpperCase());
  if(d&&d.supId===S.cfg.supId){editRec(d.id);return}
- if(MAP)MAP.closePopup();const sp=sup();sp.mtProc='R';if(curTipo()!=='MT'){setTipo('MT')}S.editId=null;resetForm();sp.tipo='MT';setTipo('MT');applyMt();go('reg');muPick(code)});
+ if(MAP)MAP.closePopup();const sp=sup();S.preEdit=null;sp.mtProc='R';if(curTipo()!=='MT'){setTipo('MT')}S.editId=null;resetForm();sp.tipo='MT';setTipo('MT');applyMt();go('reg');muPick(code)});
+
+/* Punto ya verificado: color del estado con aureola resplandeciente */
+const haloIcon=(col,tri)=>L.divIcon({className:'',html:`<div class="halo" style="--c:${col}">${tri?`<svg class="hs" viewBox="0 0 20 20"><polygon points="10,1.5 19,18 1,18" fill="${col}" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>`:'<i></i>'}</div>`,iconSize:[22,22],iconAnchor:[11,11]});
+/* Triángulo dibujado en canvas (rápido con miles de SED) */
+let TriM=null;function triMarker(ll,o){if(!TriM)TriM=L.CircleMarker.extend({_updatePath(){const R=this._renderer;if(!R||!R._ctx||!R._drawing||this._empty())return;const p=this._point,r=this._radius,c=R._ctx;c.beginPath();c.moveTo(p.x,p.y-r*1.25);c.lineTo(p.x+r*1.15,p.y+r*0.85);c.lineTo(p.x-r*1.15,p.y+r*0.85);c.closePath();R._fillStroke(c,this)}});return new TriM(ll,o)}
 
 /* ================= Comentarios uniformes (MT) según tipificación y estado constatado ================= */
 /* Frases tomadas de las actas del informe de supervisión y de los registros de campo. La primera es la que se pone sola. */
@@ -1136,8 +1168,141 @@ $('#fComent').addEventListener('input',()=>{$('#fComent').dataset.auto='0';comSu
 ['#fDV','#fDH'].forEach(s=>$(s).addEventListener('input',()=>comAuto(false)));
 $('#segEstV').addEventListener('click',e=>{if(e.target.closest('button')){S.comBase=null;comAuto(false)}});
 
+/* ================= Robustez: registro de errores, miniaturas, mapa estable, lector Excel liviano ================= */
+const APPV='v46';
+/* ---------- 1. Registro de errores (diagnóstico) ---------- */
+S.errlog=[];(async()=>{try{S.errlog=(await DB.get('errlog'))||[]}catch(e){}})();
+let errSaveT=null,lastErrToast=0;
+function logErr(where,e){try{const m=(e&&(e.message||e.reason&&e.reason.message))||String(e);const st=String((e&&e.stack)||(e&&e.reason&&e.reason.stack)||'').split('\n').slice(0,4).join(' | ');
+ S.errlog.push({t:Date.now(),v:APPV,w:where,m:m.slice(0,300),s:st.slice(0,600),view:S.view});if(S.errlog.length>80)S.errlog=S.errlog.slice(-80);
+ clearTimeout(errSaveT);errSaveT=setTimeout(()=>DB.set('errlog',S.errlog).catch(()=>{}),800);
+ if(Date.now()-lastErrToast>8000){lastErrToast=Date.now();try{toast('Se produjo un error y se recuperó la pantalla (quedó registrado en Datos → Diagnóstico)',4500)}catch(_){}}
+ console.error('['+where+']',e)}catch(_){}}
+window.addEventListener('error',ev=>{if(ev&&ev.message&&/ResizeObserver loop/.test(ev.message))return;logErr('error',ev.error||ev.message)});
+window.addEventListener('unhandledrejection',ev=>logErr('promesa',ev.reason||ev));
+/* Envuelve las funciones de pantalla: si una falla, las demás siguen funcionando */
+function guardF(name,f){if(typeof f!=='function'||f.__g)return f;const g=function(...a){try{const r=f.apply(this,a);if(r&&typeof r.catch==='function')return r.catch(e=>{logErr(name,e)});return r}catch(e){logErr(name,e)}};g.__g=true;return g}
+try{renderList=guardF('renderList',renderList)}catch(e){}
+try{refreshLists=guardF('refreshLists',refreshLists)}catch(e){}
+try{renderExp=guardF('renderExp',renderExp)}catch(e){}
+try{renderDatos=guardF('renderDatos',renderDatos)}catch(e){}
+try{muRender=guardF('muRender',muRender)}catch(e){}
+try{muMapDraw=guardF('muMapDraw',muMapDraw)}catch(e){}
+try{drawPoints=guardF('drawPoints',drawPoints)}catch(e){}
+try{renderMap=guardF('renderMap',renderMap)}catch(e){}
+try{renderSedHint=guardF('renderSedHint',renderSedHint)}catch(e){}
+try{renderGPS=guardF('renderGPS',renderGPS)}catch(e){}
+try{renderGeo=guardF('renderGeo',renderGeo)}catch(e){}
+try{applyMt=guardF('applyMt',applyMt)}catch(e){}
+try{comSugRender=guardF('comSugRender',comSugRender)}catch(e){}
+try{muShow=guardF('muShow',muShow)}catch(e){}
+
+/* ---------- 2. Miniaturas: la lista ya no decodifica las fotos completas ---------- */
+async function makeThumb(blob,W=220){try{let bmp=null;
+  if(self.createImageBitmap){try{bmp=await createImageBitmap(blob,{resizeWidth:W,resizeQuality:'medium'})}catch(e){bmp=null}}
+  let w,h,src;if(bmp){w=bmp.width;h=bmp.height;src=bmp}else{const u=URL.createObjectURL(blob);try{src=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=u})}finally{setTimeout(()=>URL.revokeObjectURL(u),0)}const k=W/src.naturalWidth;w=W;h=Math.round(src.naturalHeight*k)}
+  const cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(src,0,0,w,h);if(bmp&&bmp.close)bmp.close();
+  const out=await new Promise(r=>cv.toBlob(r,'image/jpeg',.72));cv.width=cv.height=0;return out}catch(e){return null}}
+let thumbBusy=false;
+async function thumbBackfill(){if(thumbBusy)return;thumbBusy=true;try{for(const r of S.all){if(!r.foto||r.thumb)continue;const t=await makeThumb(r.foto);if(t){r.thumb=t;try{await DB.put(r)}catch(e){}const im=document.querySelector(`#lista img[data-id="${r.id}"]`);if(im&&!im.src)lazyImg(im)}await new Promise(z=>setTimeout(z,60))}}finally{thumbBusy=false}}
+const imgIO='IntersectionObserver' in window?new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){imgIO.unobserve(e.target);lazyImg(e.target)}}),{rootMargin:'300px'}):null;
+function lazyImg(i){const r=S.all.find(x=>x.id==i.dataset.id);if(!r)return;const b=r.thumb;if(!b){i.closest('.item')&&i.classList.add('wait');thumbBackfill();return}
+ const u=URL.createObjectURL(b);i.onload=i.onerror=()=>URL.revokeObjectURL(u);i.src=u;i.classList.remove('wait')}
+function listImgs(){$$('#lista img[data-id]').forEach(i=>{if(imgIO)imgIO.observe(i);else lazyImg(i)})}
+
+/* ---------- 3. Mapa estable dentro de su recuadro ---------- */
+if('ResizeObserver' in window){let t;new ResizeObserver(()=>{clearTimeout(t);t=setTimeout(()=>{try{if(MAP&&S.view==='mapa')MAP.invalidateSize({pan:false})}catch(e){}},150)}).observe($('#mapObs'))}
+window.addEventListener('orientationchange',()=>setTimeout(()=>{try{MAP&&MAP.invalidateSize()}catch(e){}},400));
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&S.view==='mapa')setTimeout(()=>{try{MAP&&MAP.invalidateSize()}catch(e){}},300)});
+
+/* ---------- 4. Lector Excel liviano (no arma el libro completo en memoria) ---------- */
+const xmlDec=s=>s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi,(m,c)=>c==='lt'?'<':c==='gt'?'>':c==='amp'?'&':c==='quot'?'"':c==='apos'?"'":c[1]==='x'||c[1]==='X'?String.fromCodePoint(parseInt(c.slice(2),16)):String.fromCodePoint(+c.slice(1)));
+const colIdx=s=>{let n=0;for(const ch of s)n=n*26+ch.charCodeAt(0)-64;return n};
+async function leanXlsxSheets(file){const z=await JSZip.loadAsync(await file.arrayBuffer());
+ const ssx=z.file('xl/sharedStrings.xml');const SS=[];if(ssx){const t=await ssx.async('string');const re=/<si>([\s\S]*?)<\/si>/g;let m;while((m=re.exec(t))){let s='';const r2=/<t[^>]*>([\s\S]*?)<\/t>/g;let k;while((k=r2.exec(m[1])))s+=k[1];SS.push(xmlDec(s))}}
+ const wb=await z.file('xl/workbook.xml').async('string'),rels=await z.file('xl/_rels/workbook.xml.rels').async('string');const RM={};rels.replace(/<Relationship\b[^>]*>/g,x=>{const id=/Id="([^"]+)"/.exec(x),tg=/Target="([^"]+)"/.exec(x);if(id&&tg)RM[id[1]]=tg[1];return x});
+ const sheets=[];wb.replace(/<sheet\b[^>]*>/g,x=>{const n=/name="([^"]*)"/.exec(x),id=/r:id="([^"]+)"/.exec(x);if(id&&RM[id[1]]){let p=RM[id[1]].replace(/^\//,'');if(!p.startsWith('xl/'))p='xl/'+p;sheets.push({name:n?xmlDec(n[1]):'',path:p})}return x});
+ return{z,SS,sheets}}
+function* leanRows(xml,SS){const re=/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g;let m;
+ while((m=re.exec(xml))){const out=[];if(m[1]){const cr=/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;let c;while((c=cr.exec(m[1]))){const at=c[1],ref=/\br="([A-Z]+)\d+"/.exec(at);if(!ref)continue;const i=colIdx(ref[1]),t=(/\bt="([^"]+)"/.exec(at)||[])[1],body=c[2]||'';let v='';
+   if(t==='s'){const k=/<v>([\s\S]*?)<\/v>/.exec(body);v=k?SS[+k[1]]??'':''}else if(t==='inlineStr'){let s='';const r2=/<t[^>]*>([\s\S]*?)<\/t>/g;let k;while((k=r2.exec(body)))s+=k[1];v=xmlDec(s)}else{const k=/<v>([\s\S]*?)<\/v>/.exec(body);v=k?xmlDec(k[1]):''}
+   out[i]=v}}yield out}}
+/* Reemplaza la lectura de la muestra: mismo resultado, mucha menos memoria */
+async function muReadRows(file){const{z,SS,sheets}=await leanXlsxSheets(file);
+ for(const sh of sheets){const f=z.file(sh.path);if(!f)continue;const xml=await f.async('string');let H=null,n=0;const rows=[];
+  for(const r of leanRows(xml,SS)){n++;if(!H){const vals=r.map(v=>nrm(v));if(vals.includes('codigo')&&(vals.includes('tipo de deficiencia')||vals.includes('codigo instalacion'))){H=r.map(v=>v==null?'':String(v));continue}if(n>15)break;continue}rows.push(r)}
+  if(H)return{H,rows}}
+ return null}
+
+/* ---------- 5. Mantenimiento al iniciar ---------- */
+setTimeout(()=>{try{thumbBackfill()}catch(e){}},4000);
+function renderDiag(){const box=$('#diagBox');if(!box)return;const L=S.errlog||[];
+ if(navigator.storage&&navigator.storage.estimate&&!renderDiag._est){renderDiag._est=1;navigator.storage.estimate().then(e=>{S.stEst=e;renderDiag._est=0;const el=$('#diagSt');if(el)el.textContent=` · almacenamiento ${(e.usage/1048576).toFixed(0)} MB de ${(e.quota/1048576).toFixed(0)} MB`}).catch(()=>{renderDiag._est=0})}
+ box.innerHTML=`<div class="hint" style="margin:0 0 6px">Versión ${APPV}<span id="diagSt"></span>${S.persist===false?' · <span class="bad">almacenamiento no protegido: instale la app en la pantalla de inicio</span>':S.persist?' · almacenamiento protegido ✔':''} · ${S.all.length} registros · ${S.all.filter(r=>r.foto&&!r.thumb).length} miniaturas pendientes · errores registrados: <b>${L.length}</b></div>`+(L.length?`<div style="max-height:180px;overflow:auto;font-size:12px;background:#f6f7f9;border-radius:8px;padding:6px 8px">${L.slice(-15).reverse().map(e=>`<div style="margin-bottom:4px"><b>${esc(new Date(e.t).toLocaleString('es-PE'))}</b> · ${esc(e.w)} · ${esc(e.m)}</div>`).join('')}</div>`:'')+
+ `<div class="btns h" style="margin-top:8px"><button class="btn sec sm" id="bDiagDl">⬇ Descargar diagnóstico</button><button class="btn sec sm" id="bDiagClr">Limpiar</button></div>`;
+ $('#bDiagDl').onclick=()=>{const info={version:APPV,fecha:new Date().toISOString(),ua:navigator.userAgent,registros:S.all.length,supervisiones:S.sups.length,muestra:S.mu?S.mu.rows.length:0,errores:S.errlog};dl(new Blob([JSON.stringify(info,null,1)],{type:'application/json'}),'Diagnostico_app_'+stampName(Date.now())+'.json')};
+ $('#bDiagClr').onclick=async()=>{S.errlog=[];await DB.set('errlog',[]);renderDiag()}}
+
+/* ---------- 6. Aviso de versión ---------- */
+(async()=>{try{const lv=await DB.get('lastV');if(lv!==APPV){await DB.set('lastV',APPV);if(lv)setTimeout(()=>toast('App actualizada a '+APPV,4000),1500)}}catch(e){}})();
+
+/* ---------- 7. Almacenamiento persistente (que el teléfono no borre los datos por falta de espacio) ---------- */
+(async()=>{try{if(navigator.storage&&navigator.storage.persisted){let p=await navigator.storage.persisted();if(!p&&navigator.storage.persist)p=await navigator.storage.persist();S.persist=p}}catch(e){}})();
+
+/* ================= Pantalla fija tipo app + mapa a pantalla completa con avance y cercanas ================= */
+/* Alturas reales de la barra superior y del menú inferior (el mapa ocupa exactamente el espacio entre ambos) */
+function setBars(){const h=document.querySelector('header.top'),n=document.querySelector('.nav');const r=document.documentElement.style;
+ if(h)r.setProperty('--hh',Math.round(h.getBoundingClientRect().height)+'px');if(n)r.setProperty('--nh',Math.round(n.getBoundingClientRect().height)+'px')}
+setBars();window.addEventListener('resize',()=>{setBars();mapFix()});window.addEventListener('orientationchange',()=>setTimeout(()=>{setBars();mapFix()},350));
+if(window.visualViewport)visualViewport.addEventListener('resize',()=>{setBars();mapFix()});
+/* iPhone: bloquea el zoom de pellizco de la página (el mapa sí hace zoom) */
+['gesturestart','gesturechange'].forEach(ev=>document.addEventListener(ev,e=>{if(!e.target.closest||!e.target.closest('#mapObs'))e.preventDefault()},{passive:false}));
+let mapFixT;function mapFix(){clearTimeout(mapFixT);mapFixT=setTimeout(()=>{try{if(MAP&&S.view==='mapa')MAP.invalidateSize({pan:false})}catch(e){}},120)}
+/* Modo mapa: la página no se desplaza; solo se mueve el mapa */
+const _go=go;go=function(v){document.body.classList.toggle('mapmode',v==='mapa');if(v!=='mapa'){$('#mpOpts').hidden=true;$('#mpNear').hidden=true}setBars();_go(v);if(v==='mapa')mapFix()};
+$$('.nav button').forEach(b=>b.onclick=()=>go(b.dataset.v));
+/* Hojas sobre el mapa */
+function sheet(id,open){['mpOpts','mpNear'].forEach(k=>{$('#'+k).hidden=k===id?!open:true})}
+$('#mpOptBtn').onclick=()=>sheet('mpOpts',$('#mpOpts').hidden);
+$('#mpNearBtn').onclick=()=>{const op=$('#mpNear').hidden;sheet('mpNear',op);if(op)mpNearRender()};
+document.addEventListener('click',e=>{const x=e.target.closest('.mx');if(x){$('#'+x.dataset.x).hidden=true}});
+['#mpOpts','#mpNear','.mapbar'].forEach(s=>{const el=$(s);if(el&&typeof L!=='undefined'){L.DomEvent.disableClickPropagation(el);L.DomEvent.disableScrollPropagation(el)}});
+/* Solo pendientes */
+$('#mpPend').onchange=()=>{if(sup()){sup().mpPend=$('#mpPend').checked;saveSups()}muMapDraw(false)};
+
+/* ---------- Distancias y deficiencias cercanas ---------- */
+const distM=(a,b,c,d)=>{const k=Math.cos((a+c)/2*Math.PI/180);return Math.hypot((d-b)*111320*k,(c-a)*110574)};
+function nearRows(lat,lon,n=15,maxM=600,onlyPend=false){if(!S.mu||lat==null)return[];const done=muDone();const out=[];
+ for(const r of muRows()){if(r.lat==null)continue;const dd=distM(lat,lon,r.lat,r.lon);if(dd>maxM)continue;const d=done.get(String(r.cod).toUpperCase());if(onlyPend&&d)continue;out.push({r,d:dd,v:d})}
+ out.sort((a,b)=>a.d-b.d);return out.slice(0,n)}
+const fmtD=m=>m<1?'aquí':m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km';
+function nearItem(o,ctx){const e=o.v?(o.v.estV||'PS'):'',col=o.v?(ECOL[e]||'#607d8b'):PEND;
+ return `<div class="nr" data-cod="${esc(o.r.cod)}" data-ctx="${ctx}"><i style="background:${col}" class="${o.v?'ok':''}"></i><div class="nt"><b>${esc(o.r.cod)}</b> · ${esc(o.r.tip)} · ${esc(o.r.ti)} ${esc(o.r.ci)}<div class="ns">${o.v?'✔ '+esc(e):'pendiente'} · reportado ${esc(o.r.er||o.r.eo||'—')} · ${esc((o.r.obs||o.r.dtip||'').slice(0,70))}</div></div><span class="nd">${fmtD(o.d)}</span></div>`}
+/* En el mapa */
+function mpCenter(){if(S.gps&&S.gps.acc!=null&&S.gps.acc<150&&Date.now()-(S.gps.t||0)<120000)return{lat:S.gps.lat,lon:S.gps.lon,src:'su ubicación'};const c=MAP?MAP.getCenter():null;return c?{lat:c.lat,lon:c.lng,src:'el centro del mapa'}:null}
+function mpNearRender(){const c=mpCenter(),box=$('#mpNearList');if(!c||!S.mu){box.innerHTML='<div class="hint">Sin muestra cargada.</div>';return}
+ const L1=nearRows(c.lat,c.lon,25,800,$('#mpPend').checked);$('#mpNearSub').textContent=` · desde ${c.src}`;
+ box.innerHTML=L1.length?L1.map(o=>nearItem(o,'map')).join(''):'<div class="hint">No hay deficiencias de la muestra a menos de 800 m.</div>'}
+/* En el formulario Regular: fila de cercanas a mi ubicación (o al punto elegido) */
+let muNearT=0;
+function muNearRender(force){const box=$('#muNear');if(!box)return;if(curTipo()!=='MT'||mtProc()!=='R'||!S.mu){box.innerHTML='';return}
+ if(!force&&Date.now()-muNearT<6000)return;muNearT=Date.now();
+ let c=null,src='';if(S.gps&&S.gps.acc!=null&&S.gps.acc<150&&Date.now()-(S.gps.t||0)<120000){c=S.gps;src='de su ubicación'}else if(S.muRow&&S.muRow.lat!=null){c=S.muRow;src='del punto elegido'}
+ if(!c){box.innerHTML='<div class="hint">📍 Cercanas: active el GPS para ver las deficiencias de la muestra a su alrededor.</div>';return}
+ const L1=nearRows(c.lat,c.lon,8,400,false);
+ box.innerHTML=`<div class="nearhd">📍 Cercanas ${src} <span class="mut">(toque para cargar)</span></div>`+(L1.length?`<div class="nearlist">${L1.map(o=>nearItem(o,'form')).join('')}</div>`:'<div class="hint">No hay deficiencias de la muestra a menos de 400 m.</div>')}
+document.addEventListener('click',e=>{const it=e.target.closest('.nr');if(!it)return;const code=it.dataset.cod;
+ if(it.dataset.ctx==='form'){const d=muDone().get(String(code).toUpperCase());if(d&&d.supId===S.cfg.supId&&!S.editId){editRec(d.id);return}muPick(code);window.scrollTo({top:$('#muPanel').offsetTop-60,behavior:'smooth'});return}
+ const r=S.muMap&&S.muMap.get(String(code).toUpperCase());if(!r||r.lat==null)return;$('#mpNear').hidden=true;setFollow(false);MAP.setView([r.lat,r.lon],19);const mk=S.muMk&&S.muMk.get(String(code).toUpperCase());setTimeout(()=>{if(mk)mk.openPopup();else L.popup().setLatLng([r.lat,r.lon]).setContent(muPopup(r)).openOn(MAP)},250)});
+/* Avance sobre el mapa */
+function mpProgRender(R,cnt){const has=!!(S.mu&&$('#mpMu').checked);$('#mpPendLbl').hidden=!has;$('#mpNearBtn').hidden=!has;
+ if(!has){$('#mpProg').textContent=$('#mpInfo').textContent||'Mapa Observaciones';return}
+ const tot=R.length,ok=tot-cnt.pend,pc=tot?Math.round(ok*100/tot):0,fa=$('#mpMuAlim').value;
+ $('#mpProg').innerHTML=`<b>${esc(fa&&fa!=='__'?fa:regT(curReg()))}</b> · ${ok}/${tot} ✔ · faltan <b>${cnt.pend}</b><span class="pbar"><span style="width:${pc}%"></span></span>`}
+setInterval(()=>{if(S.view==='reg')muNearRender(false)},8000);
+
 /* ================= Inicio ================= */
-function initUI(){$('#optStamp').checked=!!S.cfg.stamp;refreshLists();setTipo(curTipo());resetForm();go(S.view);renderGPS();startGPS()}
+function initUI(){syncStampBox();refreshLists();setTipo(curTipo());resetForm();go(S.view);renderGPS();startGPS()}
 (async()=>{
  await DB.open();
  if(!DB.ok){const f=$('#fatal');f.hidden=false;f.textContent='⚠ ESTE NAVEGADOR NO ESTÁ GUARDANDO LOS DATOS (modo incógnito o archivo abierto desde un visor). No registre datos de campo aquí: abra la app en Chrome normal o instálela desde la web.'}
