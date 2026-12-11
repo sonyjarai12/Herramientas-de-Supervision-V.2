@@ -1,5 +1,5 @@
 // Service worker: cada versión se guarda completa y nueva (sin mezclar archivos viejos) y funciona sin conexión
-const CACHE='herramientas-supervision-202612101952';
+const CACHE='herramientas-supervision-202612102020';
 const FILES=["./", "app.js", "auth.js", "index.html", "medidores.html", "seguridad.html", "seguridad/alims.js", "seguridad/app.js", "seguridad/plantilla-f2.js", "seguridad/plantilla-f5.js", "seguridad/sed-puntos.js", "seguridad/styles.css", "seguridad/suministros-loreto.js", "styles.css", "vendor/docx.iife.js", "vendor/exceljs.min.js", "vendor/f7-plantilla-xlsx.js", "vendor/f7-plantilla.js", "vendor/html2canvas.min.js", "vendor/images/layers-2x.png", "vendor/images/layers.png", "vendor/images/marker-icon-2x.png", "vendor/images/marker-icon.png", "vendor/images/marker-shadow.png", "vendor/jspdf.umd.min.js", "vendor/jszip.min.js", "vendor/leaflet.css", "vendor/leaflet.js", "vendor/pdf-lib.min.js", "vendor/tailwind.css", "vendor/xlsx.full.min.js"];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>Promise.all(FILES.map(f=>fetch(new Request(f,{cache:'reload'})).then(r=>{if(!r.ok)throw new Error(f);return c.put(f,r)})))).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});

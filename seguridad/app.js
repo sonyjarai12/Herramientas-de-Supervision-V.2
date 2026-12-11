@@ -89,9 +89,14 @@ const DB={db:null,ok:false,mem:{kv:{},recs:[]},
 
 /* ================= Estado ================= */
 const S={cfg:{supId:null,stamp:true,copy:true,autoBk:true,bkN:10},sups:[],cat:[],all:[],a4:null,a4meta:null,editId:null,foto:null,view:'reg',gps:null,ext:[],ptManual:null};
-const sup=()=>S.sups.find(x=>x.id===S.cfg.supId);
+const sup=()=>{let s=S.sups.find(x=>x.id===S.cfg.supId);if(s)return s;
+ /* La supervisión activa desapareció de la lista pero sus registros siguen: se recrea con el mismo id */
+ const mine=S.all.filter(r=>r.supId===S.cfg.supId);if(S.cfg.supId&&mine.length){const o=newSup('Recuperada ('+mine.length+' registros)');o.id=S.cfg.supId;const r0=mine.find(r=>r.mReg);if(r0){o.tipo='MT';o.mtProc='R';o.alim=r0.alim||r0.sed||''}try{saveSups()}catch(e){}return o}
+ if(!S.sups.length)return s;
+ /* La supervisión activa no existe: se elige la que tiene más registros (nunca se deja la pantalla sin supervisión) */
+ const cnt=id=>S.all.filter(r=>r.supId===id).length;s=[...S.sups].sort((a,b)=>cnt(b.id)-cnt(a.id))[0];S.cfg.supId=s.id;try{saveCfg()}catch(e){}return s};
 const recs=()=>S.all.filter(r=>r.supId===S.cfg.supId);
-const saveCfg=()=>DB.set('cfg',S.cfg), saveSups=()=>DB.set('sups',S.sups), saveCat=()=>DB.set('cat',S.cat);
+const saveCfg=()=>DB.set('cfg',S.cfg), saveSups=()=>{const v=JSON.parse(JSON.stringify(S.sups));return DB.set('sups',v).then(()=>DB.set('sups_bk',v)).catch(e=>{try{logErr('guardar supervisiones',e)}catch(_){}try{toast('⚠ No se pudo guardar la lista de supervisiones. Haga un respaldo ZIP.',6000)}catch(_){}})}, saveCat=()=>DB.set('cat',S.cat);
 function newSup(nombre){const o={id:uid(),nombre:nombre||'Supervisión '+new Date().toLocaleDateString('es-PE'),creada:Date.now(),anexo:'ANEXO 2',titulo:'Panel Fotográfico de las Deficiencias',sed:'',tipo:'CE',seds:[],bkCount:0,bkAt:null,supervisor:S.cfg.supervisor||''};S.sups.push(o);return o}
 const sedObj=c=>(sup()?.seds||[]).find(x=>x.cod===c);
 function ensureSed(cod,dist){const sp=sup();cod=(cod||'').trim().toUpperCase();if(!cod||!sp)return;let o=sedObj(cod);if(!o){o={cod,distrito:dist||''};sp.seds.push(o)}else if(dist&&o.distrito!==dist)o.distrito=dist;saveSups()}
@@ -669,7 +674,7 @@ function buildPlan(list){const items=[{t:'cover'}];let n=0;const R=list||recs();
  return items}
 function planNumbers(list){const m=new Map();buildPlan(list).forEach(i=>i.t==='page'&&i.recs.forEach(x=>m.set(x.r.id,x.n)));return m}
 function problems(){const p=[];expList().forEach(r=>{if(!r.foto)p.push(`Falta foto: ${r.cod} (${r.tip})`);if(!r.ubic)p.push(`Sin ubicación: ${r.cod}`);if(r.lat==null)p.push(`Sin coordenadas: ${r.cod} (${r.tip})`)});return p}
-function renderExp(){$('#xFitCover').checked=S.cfg.fotoFit==='cover';const sp=sup();$('#xAnexo').value=sp.anexo;$('#xTitulo').value=sp.titulo;const sel=expSel();
+function renderExp(){if(!sup())return;$('#xFitCover').checked=S.cfg.fotoFit==='cover';const sp=sup();$('#xAnexo').value=sp.anexo;$('#xTitulo').value=sp.titulo;const sel=expSel();
  $('#xSups').innerHTML=S.sups.slice().sort((a,b)=>b.creada-a.creada).map(s=>{const c=S.all.filter(r=>r.supId===s.id).length;return `<label class="tg"><input type="checkbox" data-xs="${s.id}" ${sel.includes(s.id)?'checked':''}> ${esc(s.nombre)} <span class="mut">· ${esc(s.supervisor||'sin supervisor')} · ${c} reg.</span></label>`}).join('');
  const dups=expDups();$('#xDup').innerHTML=dups.length?`<div class="warn"><b>${dups.length} deficiencia(s) duplicada(s)</b> (mismo ${'suministro/código'} y tipificación):<ul>${dups.slice(0,10).map(a=>`<li>${esc(a[0].cod)} · ${esc(a[0].tip)}: ${a.map(r=>esc(supOf(r).supervisor||supOf(r).nombre||'')).join(' / ')}</li>`).join('')}${dups.length>10?`<li>… y ${dups.length-10} más</li>`:''}</ul><label class="tg"><input type="checkbox" id="xExDup" ${S.cfg.exDup?'checked':''}> Excluir duplicadas del anexo (se deja la primera registrada)</label></div>`:'';
  const e=$('#xExDup');if(e)e.onchange=()=>{S.cfg.exDup=e.checked;saveCfg();renderExp()};
@@ -1169,7 +1174,7 @@ $('#fComent').addEventListener('input',()=>{$('#fComent').dataset.auto='0';comSu
 $('#segEstV').addEventListener('click',e=>{if(e.target.closest('button')){S.comBase=null;comAuto(false)}});
 
 /* ================= Robustez: registro de errores, miniaturas, mapa estable, lector Excel liviano ================= */
-const APPV='v46';
+const APPV='v47';
 /* ---------- 1. Registro de errores (diagnóstico) ---------- */
 S.errlog=[];(async()=>{try{S.errlog=(await DB.get('errlog'))||[]}catch(e){}})();
 let errSaveT=null,lastErrToast=0;
@@ -1308,13 +1313,19 @@ function initUI(){syncStampBox();refreshLists();setTipo(curTipo());resetForm();g
  if(!DB.ok){const f=$('#fatal');f.hidden=false;f.textContent='⚠ ESTE NAVEGADOR NO ESTÁ GUARDANDO LOS DATOS (modo incógnito o archivo abierto desde un visor). No registre datos de campo aquí: abra la app en Chrome normal o instálela desde la web.'}
  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
  const cfg=await DB.get('cfg');if(cfg)Object.assign(S.cfg,cfg);
- S.sups=(await DB.get('sups'))||[];S.cat=(await DB.get('cat'))||JSON.parse(JSON.stringify(CAT0));
+ S.sups=(await DB.get('sups'))||[];if(!Array.isArray(S.sups))S.sups=[];
+ {const bk=await DB.get('sups_bk');if(Array.isArray(bk))for(const b of bk)if(b&&b.id&&!S.sups.some(x=>x.id===b.id))S.sups.push(b)}S.cat=(await DB.get('cat'))||JSON.parse(JSON.stringify(CAT0));
  // migrar catálogo v1 (tipos[]) si existiera
  if(S.cat.length&&S.cat[0].tipos)S.cat=JSON.parse(JSON.stringify(CAT0));
  S.all=await DB.all();S.ext=(await DB.get('extPts'))||[];
  // migrar registros de la versión anterior (sin supervisión)
  const huerf=S.all.filter(r=>!r.supId);if(huerf.length||!S.sups.length){const old=await DB.get('cfg');const o=newSup(old&&old.nombre?old.nombre:'Supervisión 1');if(huerf.length){const seds=await DB.get('seds');if(seds)o.seds=seds;for(const r of huerf){r.supId=o.id;await DB.put(r)}}S.cfg.supId=S.cfg.supId&&S.sups.some(x=>x.id===S.cfg.supId&&x!==o)?S.cfg.supId:o.id;await saveSups()}
- if(!sup())S.cfg.supId=S.sups[0].id;await saveCfg();
+ /* Autorreparación: registros cuya supervisión no está en la lista → se recrea la supervisión para no «perder» registros */
+ {const ids=new Set(S.sups.map(x=>x.id));const orph=[...new Set(S.all.filter(r=>r.supId!=null&&!ids.has(r.supId)).map(r=>r.supId))];
+  for(const id of orph){const n=S.all.filter(r=>r.supId===id);const o=newSup('Recuperada ('+n.length+' registros)');S.sups.pop();o.id=id;const r0=n.find(r=>r.mReg);if(r0){o.tipo='MT';o.mtProc='R';o.alim=r0.alim||r0.sed||''}
+   S.sups.push(o);try{if(!(await DB.get('mu_'+id)))for(const k of ['mu_'+id]){}}catch(e){}}
+  if(orph.length){await saveSups();setTimeout(()=>{try{toast('Se recuperaron '+orph.length+' supervisión(es) con sus registros',5000)}catch(e){}},2000)}}
+ {const cnt=id=>S.all.filter(r=>r.supId===id).length;const cur=S.sups.find(x=>x.id===S.cfg.supId);if(!cur)S.cfg.supId=[...S.sups].sort((a,b)=>cnt(b.id)-cnt(a.id))[0].id}await saveCfg();
  initUI();await restoreDraft();
  await loadSumDB();await SEDS.load();if($('#fCod').value)lookupA4(true);renderSedHint();
 })();
