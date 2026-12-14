@@ -75,6 +75,9 @@ const pad2=n=>String(n).padStart(2,'0'),pad3=n=>String(n).padStart(3,'0');
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 
 /* ================= Almacenamiento ================= */
+/* Fotos guardadas como bytes (ArrayBuffer) y no como Blob: en iPhone los Blob dentro de IndexedDB se pierden o fallan */
+async function packRec(r){const c={...r};for(const k of ['foto','thumb']){const b=c[k];if(b&&typeof b==='object'&&typeof b.arrayBuffer==='function'){c[k+'Buf']=await b.arrayBuffer();c[k+'Type']=b.type||'image/jpeg';delete c[k]}}return c}
+function unpackRec(r){for(const k of ['foto','thumb']){if(r[k+'Buf']){r[k]=new Blob([r[k+'Buf']],{type:r[k+'Type']||'image/jpeg'});delete r[k+'Buf'];delete r[k+'Type']}}return r}
 const DB={db:null,ok:false,mem:{kv:{},recs:[]},
  open(){return new Promise(res=>{try{const r=indexedDB.open('p228app',2);
   r.onupgradeneeded=e=>{const d=r.result;if(!d.objectStoreNames.contains('kv'))d.createObjectStore('kv');if(!d.objectStoreNames.contains('recs'))d.createObjectStore('recs',{keyPath:'id',autoIncrement:true})};
@@ -82,8 +85,12 @@ const DB={db:null,ok:false,mem:{kv:{},recs:[]},
  tx(st,mode,fn){return new Promise((res,rej)=>{const t=this.db.transaction(st,mode),s=t.objectStore(st);let out;const q=fn(s);if(q)q.onsuccess=()=>out=q.result;t.oncomplete=()=>res(out);t.onerror=t.onabort=()=>rej(t.error||new Error('IndexedDB'))})},
  async get(k){return this.db?this.tx('kv','readonly',s=>s.get(k)):this.mem.kv[k]},
  async set(k,v){if(this.db)return this.tx('kv','readwrite',s=>s.put(v,k));this.mem.kv[k]=v},
- async all(){return this.db?this.tx('recs','readonly',s=>s.getAll()):this.mem.recs},
- async put(r){if(this.db){const c={...r};if(c.id==null)delete c.id;const id=await this.tx('recs','readwrite',s=>s.put(c));return id}if(r.id==null){r.id=Date.now()+Math.random();this.mem.recs.push(r)}return r.id},
+ /* Lee los registros uno por uno: si alguno está dañado se salta y se anota, sin perder los demás */
+ async all(){if(!this.db)return this.mem.recs;const keys=await this.tx('recs','readonly',s=>s.getAllKeys());const out=[];this.bad=[];
+  await new Promise(res=>{const t=this.db.transaction('recs','readonly'),s=t.objectStore('recs');for(const k of keys){const q=s.get(k);q.onsuccess=()=>{if(q.result)out.push(q.result)};q.onerror=e=>{e.preventDefault();e.stopPropagation();this.bad.push(k)}}t.oncomplete=res;t.onerror=e=>{e.preventDefault();res()};t.onabort=()=>res()});
+  for(const r of out)unpackRec(r);if(this.bad.length)try{logErr('leer registros',new Error(this.bad.length+' registro(s) dañado(s) no se pudieron leer'))}catch(e){}
+  out.sort((a,b)=>a.id-b.id);return out},
+ async put(r){if(this.db){const c=await packRec(r);if(c.id==null)delete c.id;const id=await this.tx('recs','readwrite',s=>s.put(c));return id}if(r.id==null){r.id=Date.now()+Math.random();this.mem.recs.push(r)}return r.id},
  async del(id){if(this.db)return this.tx('recs','readwrite',s=>s.delete(id));this.mem.recs=this.mem.recs.filter(x=>x.id!==id)}
 };
 
@@ -193,7 +200,7 @@ async function onFile(e){const f=e.target.files&&e.target.files[0];e.target.valu
  try{const buf=await f.arrayBuffer(),gal=e.target.id!=='inCam';S.fotoSrc={buf,type:f.type,lastMod:f.lastModified,name:f.name,gal};S.foto=await procFoto(S.fotoSrc);syncStampBox();showFoto();await saveDraft();
   if(!gal&&!IS_IOS){/* foto de la cámara de la app: copia inmediata en Descargas para no perderla */try{dlDirect(new Blob([buf],{type:f.type||'image/jpeg'}),`P228_original_${stampName(Date.now())}.jpg`);S.foto.copied=true}catch(_){}}}
  catch(err){S.foto=null;showFoto();dlgMsg('No se pudo usar la foto',err.message||String(err))}}
-$('#bCam').onclick=()=>$('#inCam').click();$('#bGal').onclick=()=>$('#inGal').click();$('#inCam').onchange=onFile;$('#inGal').onchange=onFile;
+['#bCam','#bGal'].forEach(s=>$(s).addEventListener('pointerdown',()=>{try{const ae=document.activeElement;if(ae&&ae!==document.body&&ae.blur)ae.blur()}catch(e){}}));$('#inCam').onchange=onFile;$('#inGal').onchange=onFile;
 const IS_IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 /* Estampado: por separado para la cámara de la app y para fotos de galería / otra app (PhotoTime ya trae su sello) */
 function stampOn(src){return src&&src.gal?!!S.cfg.stampGal:S.cfg.stamp!==false}
@@ -201,11 +208,11 @@ function syncStampBox(){const gal=!S.fotoSrc||S.fotoSrc.gal;$('#optStamp').check
 $('#optStamp').onchange=async()=>{if(S.fotoSrc&&!S.fotoSrc.gal)S.cfg.stamp=$('#optStamp').checked;else S.cfg.stampGal=$('#optStamp').checked;saveCfg();renderGPS();if(S.cfg.stamp)startGPS();if(S.fotoSrc){try{S.foto=await procFoto(S.fotoSrc);showFoto()}catch(e){}}};
 
 /* Borrador: si el navegador se cierra al abrir la cámara, no se pierde lo escrito */
-async function saveDraft(){if(S.editId)return;const d=collect();d.foto=S.foto;d.ts=Date.now();try{await DB.set('draft',d)}catch(e){}}
+async function saveDraft(){if(S.editId)return;const d=collect();d.ts=Date.now();if(S.foto){d.foto={...S.foto};if(S.foto.blob&&S.foto.blob.arrayBuffer){try{d.foto.blobBuf=await S.foto.blob.arrayBuffer();delete d.foto.blob}catch(e){}}}if(d.mu)delete d.mu;if(S.muRow)d.muCod=S.muRow.cod;try{await DB.set('draft',d)}catch(e){try{logErr('borrador',e)}catch(_){}}}
 let drT;function draftSoon(){clearTimeout(drT);drT=setTimeout(saveDraft,600)}
-async function restoreDraft(){const d=await DB.get('draft');if(!d||d.supId!==S.cfg.supId)return;if(!(d.cod||d.desc||d.foto))return;
+async function restoreDraft(){const d=await DB.get('draft');if(d&&d.foto&&d.foto.blobBuf){d.foto.blob=new Blob([d.foto.blobBuf],{type:'image/jpeg'});delete d.foto.blobBuf}if(!d||d.supId!==S.cfg.supId)return;if(!(d.cod||d.desc||d.foto))return;
  setTipo(d.tipo||'CE');$('#fSed').value=d.sed||'';$('#fDist').value=d.distrito||'';$('#fCod').value=d.cod||'';$('#fUbic').value=d.ubic||'';fillTip(d.tipV||'');if(d.tipV==='__otro')$('#fTipOtro').value=d.tip;$('#fDesc').value=d.desc||'';$('#fRef').value=d.ref||'-';if(d.tipo==='MT')mtFill(d);
- if(d.foto){S.foto=d.foto;showFoto()}lookupA4(true);toast('Se recuperó el registro que estaba sin guardar')}
+ if(d.foto){S.foto=d.foto;showFoto()}if(d.muCod&&d.tipo==='MT'){muEnsure().then(()=>{try{muPick(d.muCod)}catch(e){}})}lookupA4(true);toast('Se recuperó el registro que estaba sin guardar')}
 const clearDraft=()=>DB.set('draft',null).catch(()=>{});
 
 /* ================= Formulario ================= */
@@ -363,16 +370,17 @@ async function backupZip(){const sp=sup(),R=recs();if(!R.length){toast('No hay r
   await shareOrDl(blob,name,'Respaldo P-228 '+sp.nombre)}catch(e){console.error(e);dlgMsg('Error al respaldar',e.message||String(e))}}
 $('#bBkZip').onclick=backupZip;
 $('#bRestore').onclick=()=>$('#inRestore').click();
-$('#inRestore').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
- try{let data,z=null;if(/\.json$/i.test(f.name))data=JSON.parse(await f.text());else{z=await JSZip.loadAsync(f);data=JSON.parse(await z.file('datos.json').async('string'))}
+$('#inRestore').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;toast('Leyendo el respaldo «'+f.name+'»…',60000);
+ try{let data,z=null;if(/\.json$/i.test(f.name))data=JSON.parse(await f.text());else{try{z=await JSZip.loadAsync(f)}catch(e){throw new Error('El archivo «'+f.name+'» no es un respaldo ZIP de la app. Elija el archivo Respaldo_P228_….zip')}const dj=z.file('datos.json');if(!dj)throw new Error('El ZIP no contiene datos.json: no es un respaldo de la app.');data=JSON.parse(await dj.async('string'))}
   if(!data.recs)throw new Error('Archivo no válido');
   const sp0=data.sup||{nombre:'Restaurada',seds:[]};let tgt=S.sups.find(x=>x.id===sp0.id);
   if(tgt&&!(await ask('Esa supervisión ya existe en el teléfono',`«${tgt.nombre}». ¿Reemplazarla con el respaldo (${data.recs.length} registros)?`,'Reemplazar')))return;
   if(tgt){for(const r of S.all.filter(r=>r.supId===tgt.id))await DB.del(r.id);S.all=S.all.filter(r=>r.supId!==tgt.id);Object.assign(tgt,sp0)}else{tgt={...sp0};if(!tgt.id)tgt.id=uid();S.sups.push(tgt)}
-  for(const r0 of data.recs){const r={...r0};delete r.id;delete r.fotoFile;r.supId=tgt.id;
+  let kk=0;for(const r0 of data.recs){kk++;if(kk%5===1)toast(`Restaurando ${kk} de ${data.recs.length}…`,60000);const r={...r0};delete r.id;delete r.fotoFile;r.supId=tgt.id;
    if(r0.fotoFile&&z&&z.file(r0.fotoFile))r.foto=new Blob([await z.file(r0.fotoFile).async('uint8array')],{type:'image/jpeg'});
    else if(typeof r0.foto==='string'&&r0.foto.startsWith('data:'))r.foto=await (await fetch(r0.foto)).blob();
-   r.id=await DB.put(r);S.all.push(r)}
+   try{r.id=await DB.put(r);S.all.push(r)}catch(e){logErr('restaurar registro',e);(S._rf=S._rf||[]).push(r0.defCod||r0.cod||'?')}}
+  if(S._rf&&S._rf.length){const n=S._rf.length;S._rf=null;dlgMsg('Restauración incompleta',`${n} registro(s) no se pudieron guardar en el teléfono. Revise el espacio libre y vuelva a intentarlo; el resto sí se restauró.`)}
   if(z&&z.file('muestra.json')){try{await DB.set('mu_'+tgt.id,JSON.parse(await z.file('muestra.json').async('string')))}catch(e){}}S.muFor=null;
   tgt.bkCount=data.recs.length;S.cfg.supId=tgt.id;await saveSups();await saveCfg();resetForm();refreshLists();renderSup();toast(`Restaurado: ${data.recs.length} registros`);setTimeout(()=>thumbBackfill(),1500)}
  catch(err){console.error(err);dlgMsg('No se pudo restaurar',err.message||String(err))}};
@@ -1113,7 +1121,7 @@ async function muMapDraw(fit){await muEnsure();const card=$('#mpMuCard');if(!car
  const R0=muRows();$('#mapObs').classList.toggle('nohalo',done.size>150);$('#mpMuInfo').innerHTML=`${esc(regT(curReg()))}: ${R.length} puntos · pendientes <b>${cnt.pend}</b> · PS ${cnt.PS||0} · SD ${cnt.SD||0} · SP ${cnt.SP||0} · NE ${cnt.NE||0}`+(R0.some(r=>r.lat==null)?` · <span class="bad">${R0.filter(r=>r.lat==null).length} sin UTM</span>`:'');
  mpProgRender(R,cnt);if(!$('#mpNear').hidden)mpNearRender();
  if(focus){setFollow(false);MAP.setView(focus.getLatLng(),18);focus.openPopup();S.muFocus=null}else if(fit&&ll.length)MAP.fitBounds(ll,{padding:[30,30],maxZoom:17})}
-$('#mpMu').onchange=()=>{drawPoints(false);muMapDraw(true)};$('#mpMuAlim').onchange=()=>muMapDraw(true);
+$('#mpMu').onchange=()=>{drawPoints(false);muMapDraw(true)};$('#mpMuAlim').onchange=()=>{if(sup()){sup().muAlim=$('#mpMuAlim').value;saveSups()}muRender();muMapDraw(true)};
 document.addEventListener('click',e=>{const a=e.target.closest('a[data-mu]');if(!a)return;e.preventDefault();const code=a.dataset.mu,d=muDone().get(String(code).toUpperCase());
  if(d&&d.supId===S.cfg.supId){editRec(d.id);return}
  if(MAP)MAP.closePopup();const sp=sup();S.preEdit=null;sp.mtProc='R';if(curTipo()!=='MT'){setTipo('MT')}S.editId=null;resetForm();sp.tipo='MT';setTipo('MT');applyMt();go('reg');muPick(code)});
@@ -1174,7 +1182,7 @@ $('#fComent').addEventListener('input',()=>{$('#fComent').dataset.auto='0';comSu
 $('#segEstV').addEventListener('click',e=>{if(e.target.closest('button')){S.comBase=null;comAuto(false)}});
 
 /* ================= Robustez: registro de errores, miniaturas, mapa estable, lector Excel liviano ================= */
-const APPV='v47';
+const APPV='v50';
 /* ---------- 1. Registro de errores (diagnóstico) ---------- */
 S.errlog=[];(async()=>{try{S.errlog=(await DB.get('errlog'))||[]}catch(e){}})();
 let errSaveT=null,lastErrToast=0;
@@ -1254,6 +1262,9 @@ function renderDiag(){const box=$('#diagBox');if(!box)return;const L=S.errlog||[
 /* ---------- 7. Almacenamiento persistente (que el teléfono no borre los datos por falta de espacio) ---------- */
 (async()=>{try{if(navigator.storage&&navigator.storage.persisted){let p=await navigator.storage.persisted();if(!p&&navigator.storage.persist)p=await navigator.storage.persist();S.persist=p}}catch(e){}})();
 
+/* ---------- 8. Migración: registros antiguos con Blob → bytes (más seguro en iPhone) ---------- */
+setTimeout(async()=>{try{if(await DB.get('migBuf1'))return;for(const r of S.all){if(r.foto){try{await DB.put(r)}catch(e){logErr('migrar',e)}await new Promise(z=>setTimeout(z,30))}}await DB.set('migBuf1',1)}catch(e){}},6000);
+
 /* ================= Pantalla fija tipo app + mapa a pantalla completa con avance y cercanas ================= */
 /* Alturas reales de la barra superior y del menú inferior (el mapa ocupa exactamente el espacio entre ambos) */
 function setBars(){const h=document.querySelector('header.top'),n=document.querySelector('.nav');const r=document.documentElement.style;
@@ -1277,8 +1288,8 @@ $('#mpPend').onchange=()=>{if(sup()){sup().mpPend=$('#mpPend').checked;saveSups(
 
 /* ---------- Distancias y deficiencias cercanas ---------- */
 const distM=(a,b,c,d)=>{const k=Math.cos((a+c)/2*Math.PI/180);return Math.hypot((d-b)*111320*k,(c-a)*110574)};
-function nearRows(lat,lon,n=15,maxM=600,onlyPend=false){if(!S.mu||lat==null)return[];const done=muDone();const out=[];
- for(const r of muRows()){if(r.lat==null)continue;const dd=distM(lat,lon,r.lat,r.lon);if(dd>maxM)continue;const d=done.get(String(r.cod).toUpperCase());if(onlyPend&&d)continue;out.push({r,d:dd,v:d})}
+function nearRows(lat,lon,n=15,maxM=600,onlyPend=false,fa){if(!S.mu||lat==null)return[];const done=muDone();const out=[];if(fa==null)fa=(sup()&&sup().muAlim)||'';
+ for(const r of muRows()){if(fa&&(r.alim||'__')!==fa)continue;if(r.lat==null)continue;const dd=distM(lat,lon,r.lat,r.lon);if(dd>maxM)continue;const d=done.get(String(r.cod).toUpperCase());if(onlyPend&&d)continue;out.push({r,d:dd,v:d})}
  out.sort((a,b)=>a.d-b.d);return out.slice(0,n)}
 const fmtD=m=>m<1?'aquí':m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km';
 function nearItem(o,ctx){const e=o.v?(o.v.estV||'PS'):'',col=o.v?(ECOL[e]||'#607d8b'):PEND;
@@ -1286,7 +1297,7 @@ function nearItem(o,ctx){const e=o.v?(o.v.estV||'PS'):'',col=o.v?(ECOL[e]||'#607
 /* En el mapa */
 function mpCenter(){if(S.gps&&S.gps.acc!=null&&S.gps.acc<150&&Date.now()-(S.gps.t||0)<120000)return{lat:S.gps.lat,lon:S.gps.lon,src:'su ubicación'};const c=MAP?MAP.getCenter():null;return c?{lat:c.lat,lon:c.lng,src:'el centro del mapa'}:null}
 function mpNearRender(){const c=mpCenter(),box=$('#mpNearList');if(!c||!S.mu){box.innerHTML='<div class="hint">Sin muestra cargada.</div>';return}
- const L1=nearRows(c.lat,c.lon,25,800,$('#mpPend').checked);$('#mpNearSub').textContent=` · desde ${c.src}`;
+ const fa=$('#mpMuAlim').value||'';const L1=nearRows(c.lat,c.lon,25,800,$('#mpPend').checked,fa);$('#mpNearSub').textContent=` · desde ${c.src}`+(fa?` · alimentador ${fa==='__'?'(sin alimentador)':fa}`:' · todos los alimentadores');
  box.innerHTML=L1.length?L1.map(o=>nearItem(o,'map')).join(''):'<div class="hint">No hay deficiencias de la muestra a menos de 800 m.</div>'}
 /* En el formulario Regular: fila de cercanas a mi ubicación (o al punto elegido) */
 let muNearT=0;
@@ -1295,7 +1306,7 @@ function muNearRender(force){const box=$('#muNear');if(!box)return;if(curTipo()!
  let c=null,src='';if(S.gps&&S.gps.acc!=null&&S.gps.acc<150&&Date.now()-(S.gps.t||0)<120000){c=S.gps;src='de su ubicación'}else if(S.muRow&&S.muRow.lat!=null){c=S.muRow;src='del punto elegido'}
  if(!c){box.innerHTML='<div class="hint">📍 Cercanas: active el GPS para ver las deficiencias de la muestra a su alrededor.</div>';return}
  const L1=nearRows(c.lat,c.lon,8,400,false);
- box.innerHTML=`<div class="nearhd">📍 Cercanas ${src} <span class="mut">(toque para cargar)</span></div>`+(L1.length?`<div class="nearlist">${L1.map(o=>nearItem(o,'form')).join('')}</div>`:'<div class="hint">No hay deficiencias de la muestra a menos de 400 m.</div>')}
+ const fa0=(sup()&&sup().muAlim)||'';box.innerHTML=`<div class="nearhd">📍 Cercanas ${src}${fa0?` · alim. ${esc(fa0==='__'?'(sin alimentador)':fa0)}`:''} <span class="mut">(toque para cargar)</span></div>`+(L1.length?`<div class="nearlist">${L1.map(o=>nearItem(o,'form')).join('')}</div>`:'<div class="hint">No hay deficiencias de la muestra a menos de 400 m.</div>')}
 document.addEventListener('click',e=>{const it=e.target.closest('.nr');if(!it)return;const code=it.dataset.cod;
  if(it.dataset.ctx==='form'){const d=muDone().get(String(code).toUpperCase());if(d&&d.supId===S.cfg.supId&&!S.editId){editRec(d.id);return}muPick(code);window.scrollTo({top:$('#muPanel').offsetTop-60,behavior:'smooth'});return}
  const r=S.muMap&&S.muMap.get(String(code).toUpperCase());if(!r||r.lat==null)return;$('#mpNear').hidden=true;setFollow(false);MAP.setView([r.lat,r.lon],19);const mk=S.muMk&&S.muMk.get(String(code).toUpperCase());setTimeout(()=>{if(mk)mk.openPopup();else L.popup().setLatLng([r.lat,r.lon]).setContent(muPopup(r)).openOn(MAP)},250)});

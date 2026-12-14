@@ -90,16 +90,16 @@
     <div class="foto">
       <div class="pv" id="pv">Sin foto</div>
       <div class="bt">
-        <button class="btn acc" id="bGal" type="button">🖼 Galería / PhotoTime / otra app</button>
-        <button class="btn sec" id="bCam" type="button">📷 Cámara rápida de la app</button>
+        <label class="btn acc pick" id="bGal" for="inGal">🖼 Galería / PhotoTime / otra app</label>
+        <label class="btn sec pick" id="bCam" for="inCam">📷 Cámara rápida de la app</label>
         <label class="tg"><input type="checkbox" id="optStamp"> <span id="lStamp">Estampar fecha y coordenadas</span></label>
         <div id="fotoInfo" class="hint"></div>
       </div>
     </div>
     <div id="gpsBox" class="hint"></div>
     <div class="geo" id="geoBox"></div>
-    <input type="file" id="inCam" accept="image/*" capture="environment" hidden>
-    <input type="file" id="inGal" accept="image/*" hidden>
+    <input type="file" id="inCam" class="vh" accept="image/*" capture="environment">
+    <input type="file" id="inGal" class="vh" accept="image/*">
   </div>
   <div class="btns">
     <button class="btn" id="bSave">Guardar deficiencia</button>
@@ -175,7 +175,7 @@
     <h3>Todas las supervisiones</h3>
     <div id="supList"></div>
     <div class="btns h"><button class="btn" id="bSupNew">+ Nueva supervisión</button><button class="btn sec" id="bRestore">Restaurar respaldo (ZIP)</button></div>
-    <input type="file" id="inRestore" accept=".zip,.json" hidden>
+    <input type="file" id="inRestore" hidden>
   </div>
   <div class="card">
     <h3>Protección de datos de campo</h3>

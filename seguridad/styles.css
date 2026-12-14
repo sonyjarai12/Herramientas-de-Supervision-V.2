@@ -144,3 +144,7 @@ body.mapmode main{padding:0;max-width:none}
 .nearhd{margin:10px 0 6px;font-weight:700;color:#0B2A4A;font-size:13.5px}
 .nearlist{max-height:330px;overflow-y:auto;overscroll-behavior:contain}
 .leaflet-control-layers-toggle{width:40px!important;height:40px!important}
+
+/* v50: selector de fotos nativo (más confiable en iPhone) */
+.vh{position:absolute!important;width:1px!important;height:1px!important;opacity:0!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;pointer-events:none;min-height:0!important;padding:0!important;border:0!important}
+label.btn.pick{display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none}
