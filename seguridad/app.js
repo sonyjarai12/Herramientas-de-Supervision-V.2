@@ -583,20 +583,20 @@ async function makeDocx(){
    const rowsT=[];
    it.recs.forEach(({r,n},k)=>{
     let img;
-    if(r.foto){const px=v=>Math.round(v/25.4*96);img=new D.Paragraph({alignment:D.AlignmentType.RIGHT,spacing:P0,children:[new D.ImageRun({type:'jpg',data:BYTES.get(r.id),transformation:{width:px(DW),height:px(DH)}})]})}
+    if(r.foto){const px=v=>Math.round(v/25.4*96);img=new D.Paragraph({alignment:D.AlignmentType.RIGHT,spacing:P0,children:[new D.ImageRun({type:'jpg',data:(BYTES.get(r.id).u||BYTES.get(r.id)),transformation:(()=>{const o=BYTES.get(r.id);if(o&&o.ar){const b=fitBox(o.ar,DH,85);return{width:px(b.w),height:px(b.h)}}return{width:px(DW),height:px(DH)}})()})]})}
     else img=new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:P0,children:[run('Sin foto')]});
     const L=anexoRows(r,n,true);
     const hm=[7,7,7,11,10,7,13,7,37];
     const inner=new D.Table({width:{size:4245,type:D.WidthType.DXA},columnWidths:[1885,2360],borders:{top:one,bottom:one,left:one,right:one,insideHorizontal:one,insideVertical:one},rows:L.map(([a,b],i)=>new D.TableRow({height:{value:mm(hm[i]),rule:D.HeightRule.ATLEAST},children:[tcell(a,1885,{b:true}),tcell(b,2360,{left:i===8})]}))});
     if(k===1)rowsT.push(new D.TableRow({height:{value:mm(8),rule:D.HeightRule.EXACT},children:[new D.TableCell({borders:nb,columnSpan:2,children:[new D.Paragraph({spacing:P0,children:[new D.TextRun({text:'',size:2})]})]})]}));
     rowsT.push(new D.TableRow({cantSplit:true,height:{value:mm(112),rule:D.HeightRule.EXACT},children:[
-     new D.TableCell({width:{size:mm(63),type:D.WidthType.DXA},borders:nb,margins:{right:mm(2)},children:[img]}),
+     new D.TableCell({width:{size:mm(87),type:D.WidthType.DXA},borders:nb,margins:{right:mm(2)},verticalAlign:D.VerticalAlign.CENTER,children:[img]}),
      new D.TableCell({width:{size:4245,type:D.WidthType.DXA},borders:nb,verticalAlign:D.VerticalAlign.TOP,children:[inner,new D.Paragraph({spacing:P0,children:[new D.TextRun({text:'',size:2})]})]})]}))});
-   kids.push(new D.Table({width:{size:mm(150),type:D.WidthType.DXA},columnWidths:[mm(63),4245],borders:{top:none,bottom:none,left:none,right:none,insideHorizontal:none,insideVertical:none},rows:rowsT}))}}
+   kids.push(new D.Table({width:{size:mm(162),type:D.WidthType.DXA},columnWidths:[mm(87),4245],borders:{top:none,bottom:none,left:none,right:none,insideHorizontal:none,insideVertical:none},rows:rowsT}))}}
  const doc=new D.Document({creator:'Supervisión P-228',title:sup().titulo,sections:[{properties:{page:{size:{width:mm(210),height:mm(297)},margin:{top:1417,right:1274,bottom:993,left:1418}}},children:kids}]});
  dl(await D.Packer.toBlob(doc),fname(`Anexo_${anxN(sup().anexo)}_Panel_fotografico`,'docx'))}
 const BYTES=new Map(),DW=58,DH=106;
-async function loadBytes(){BYTES.clear();for(const r of expList())if(r.foto)BYTES.set(r.id,await coverBytes(r,DW,DH))}
+async function loadBytes(){BYTES.clear();for(const r of expList())if(r.foto)BYTES.set(r.id,S.cfg.fotoFit==='cover'?await coverBytes(r,DW,DH):await fitBytes(r))}
 $('#xXlsx').onclick=()=>guard(makeXlsx,'Generando Excel…');
 $('#xPdf').onclick=()=>guard(makePDF,'Generando PDF…');
 $('#xDocx').onclick=()=>guard(async()=>{await loadBytes();await makeDocx()},'Generando Word…');
@@ -854,7 +854,7 @@ async function drawAnexo(doc,plan,first){const IMGX=50.5,IMGW=61.3,IMGH=110.8,TX
   else if(it.t==='section')cx(it.title,133,16);
   else if(it.t==='sed'){if(it.mt){cx('ALIMENTADOR',143,40,'times');cx(it.sed,181,it.sed.length>9?52:72,'times')}else{cx(it.tipo==='CE'?'COD SED':`DEFICIENCIAS ${it.tipo} SED`,143,40,'times');cx(it.sed,181,72,'times')}}
   else for(let k=0;k<it.recs.length;k++){const {r,n}=it.recs[k],y0=25+k*(IMGH+14);
-   if(r.foto){const im=await coverBytes(r,IMGW,IMGH);doc.addImage(im,'JPEG',IMGX,y0,IMGW,IMGH,undefined,'FAST')}
+   if(r.foto){if(S.cfg.fotoFit==='cover'){const im=await coverBytes(r,IMGW,IMGH);doc.addImage(im,'JPEG',IMGX,y0,IMGW,IMGH,undefined,'FAST')}else{const o=await fitBytes(r),b=fitBox(o.ar,IMGH,IMGX+IMGW-18);doc.addImage(o.u,'JPEG',IMGX+IMGW-b.w,y0+(IMGH-b.h)/2,b.w,b.h,undefined,'FAST')}}
    else{doc.setDrawColor(150);doc.rect(IMGX,y0,IMGW,IMGH);doc.setFont('helvetica','normal');doc.setFontSize(10);doc.text('Sin foto',IMGX+IMGW/2,y0+IMGH/2,{align:'center'})}
    const L=anexoRows(r,n,false);
    const hs=[...RH,IMGH-RH.reduce((a,b)=>a+b,0)];let y=y0;doc.setDrawColor(0);doc.setLineWidth(.2);
@@ -875,6 +875,13 @@ async function makePDF(o={}){const {jsPDF}=window.jspdf,plan=buildExportPlan();c
 
 /* Foto recortada al tamaño exacto del recuadro (centrada), para que coincida con la tabla del anexo */
 const COVER=new Map();
+/* Foto completa y SIN bordes blancos: se reduce manteniendo su forma; el recuadro se adapta a la foto */
+async function fitBytes(r){const key=r.id+'|fit';if(COVER.has(key))return COVER.get(key);
+ const bmp=await decodeImg(r.foto);const sw=bmp.width||bmp.naturalWidth,sh=bmp.height||bmp.naturalHeight,k=Math.min(1,1100/Math.max(sw,sh)),W=Math.max(1,Math.round(sw*k)),H=Math.max(1,Math.round(sh*k));
+ const cv=document.createElement('canvas');cv.width=W;cv.height=H;const g=cv.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(bmp,0,0,W,H);if(bmp.close)try{bmp.close()}catch(e){}
+ const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',.85));cv.width=cv.height=0;const o={u:new Uint8Array(await blob.arrayBuffer()),ar:W/H};COVER.set(key,o);if(COVER.size>400)COVER.delete(COVER.keys().next().value);return o}
+/* Tamaño de la foto en el anexo: toda la altura del recuadro; si es ancha, todo el ancho disponible */
+function fitBox(ar,H,maxW){let w=H*ar,h=H;if(w>maxW){w=maxW;h=w/ar}return{w,h}}
 async function coverBytes(r,wmm,hmm){const fit=S.cfg.fotoFit==='cover'?'cover':'contain',key=r.id+'|'+wmm+'x'+hmm+'|'+fit;if(COVER.has(key))return COVER.get(key);
  const bmp=await decodeImg(r.foto);const sw=bmp.width||bmp.naturalWidth,sh=bmp.height||bmp.naturalHeight,ta=wmm/hmm;let cv;
  if(fit==='contain'){/* Foto COMPLETA, sin recortar: se ajusta dentro del recuadro y el espacio sobrante queda en blanco */
@@ -1182,7 +1189,7 @@ $('#fComent').addEventListener('input',()=>{$('#fComent').dataset.auto='0';comSu
 $('#segEstV').addEventListener('click',e=>{if(e.target.closest('button')){S.comBase=null;comAuto(false)}});
 
 /* ================= Robustez: registro de errores, miniaturas, mapa estable, lector Excel liviano ================= */
-const APPV='v50';
+const APPV='v51';
 /* ---------- 1. Registro de errores (diagnóstico) ---------- */
 S.errlog=[];(async()=>{try{S.errlog=(await DB.get('errlog'))||[]}catch(e){}})();
 let errSaveT=null,lastErrToast=0;
